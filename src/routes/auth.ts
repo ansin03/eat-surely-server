@@ -1,0 +1,149 @@
+import { Router, Request, Response } from 'express';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import nodemailer from 'nodemailer';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { PrismaClient } from '@prisma/client';
+import { authenticate, AuthRequest } from '../middleware/auth.js';
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 5,
+  keyGenerator: (req) => (req.body?.email ?? '').toLowerCase().trim() || ipKeyGenerator(req.ip ?? ''),
+  message: { error: 'Too many login attempts for this account. Please try again in 15 minutes.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const forgotPasswordLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 3,
+  keyGenerator: (req) => (req.body?.email ?? '').toLowerCase().trim() || ipKeyGenerator(req.ip ?? ''),
+  message: { error: 'Too many reset requests for this email. Please try again in 1 hour.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const router  = Router();
+const prisma  = new PrismaClient();
+const SECRET  = process.env.JWT_SECRET || 'dev-secret-change-in-production';
+
+const mailer = nodemailer.createTransport({
+  host:   process.env.SMTP_HOST   || 'smtp.gmail.com',
+  port:   Number(process.env.SMTP_PORT   || 587),
+  secure: false,
+  auth: {
+    user: process.env.SMTP_USER,
+    pass: process.env.SMTP_PASS,
+  },
+});
+
+function makeToken(userId: string) {
+  return jwt.sign({ userId }, SECRET, { expiresIn: '30d' });
+}
+
+// POST /api/auth/signup
+router.post('/signup', async (req: Request, res: Response) => {
+  const { name, email, password } = req.body;
+  if (!name || !email || !password) {
+    res.status(400).json({ error: 'Name, email and password are required.' }); return;
+  }
+  if (password.length < 6) {
+    res.status(400).json({ error: 'Password must be at least 6 characters.' }); return;
+  }
+  const existing = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+  if (existing) { res.status(409).json({ error: 'An account with this email already exists.' }); return; }
+
+  const hashed = await bcrypt.hash(password, 10);
+  const user   = await prisma.user.create({
+    data: { name: name.trim(), email: email.toLowerCase(), password: hashed },
+  });
+  res.json({ token: makeToken(user.id), user: { id: user.id, name: user.name, email: user.email, hasOnboarded: user.hasOnboarded } });
+});
+
+// POST /api/auth/login
+router.post('/login', loginLimiter, async (req: Request, res: Response) => {
+  const { email, password } = req.body;
+  if (!email || !password) { res.status(400).json({ error: 'Email and password are required.' }); return; }
+
+  const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+  if (!user) { res.status(401).json({ error: 'Incorrect email or password.' }); return; }
+
+  const valid = await bcrypt.compare(password, user.password);
+  if (!valid) { res.status(401).json({ error: 'Incorrect email or password.' }); return; }
+
+  res.json({ token: makeToken(user.id), user: { id: user.id, name: user.name, email: user.email, hasOnboarded: user.hasOnboarded } });
+});
+
+// POST /api/auth/forgot-password — send 6-digit OTP to email
+router.post('/forgot-password', forgotPasswordLimiter, async (req: Request, res: Response) => {
+  const { email } = req.body;
+  if (!email) { res.status(400).json({ error: 'Email is required.' }); return; }
+
+  const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+  // Always respond OK to avoid user enumeration
+  if (!user) { res.json({ ok: true }); return; }
+
+  const otp     = Math.floor(100000 + Math.random() * 900000).toString();
+  const hashed  = await bcrypt.hash(otp, 10);
+  const expiry  = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data:  { resetOtp: hashed, resetOtpExpiry: expiry },
+  });
+
+  await mailer.sendMail({
+    from:    process.env.SMTP_FROM || process.env.SMTP_USER,
+    to:      user.email,
+    subject: 'EatSurely — Password Reset Code',
+    text:    `Your password reset code is: ${otp}\n\nThis code expires in 15 minutes. If you didn't request this, ignore this email.`,
+    html:    `<p>Your EatSurely password reset code is:</p><h2 style="letter-spacing:6px">${otp}</h2><p>This code expires in 15 minutes.</p>`,
+  });
+
+  res.json({ ok: true });
+});
+
+// POST /api/auth/reset-password — verify OTP and set new password
+router.post('/reset-password', async (req: Request, res: Response) => {
+  const { email, otp, newPassword } = req.body;
+  if (!email || !otp || !newPassword) {
+    res.status(400).json({ error: 'Email, code and new password are required.' }); return;
+  }
+  if (newPassword.length < 6) {
+    res.status(400).json({ error: 'Password must be at least 6 characters.' }); return;
+  }
+
+  const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+  if (!user || !user.resetOtp || !user.resetOtpExpiry) {
+    res.status(400).json({ error: 'Invalid or expired code.' }); return;
+  }
+  if (new Date() > user.resetOtpExpiry) {
+    res.status(400).json({ error: 'This code has expired. Please request a new one.' }); return;
+  }
+
+  const valid = await bcrypt.compare(otp, user.resetOtp);
+  if (!valid) { res.status(400).json({ error: 'Incorrect code.' }); return; }
+
+  const hashed = await bcrypt.hash(newPassword, 10);
+  await prisma.user.update({
+    where: { id: user.id },
+    data:  { password: hashed, resetOtp: null, resetOtpExpiry: null },
+  });
+
+  res.json({ ok: true });
+});
+
+// POST /api/auth/onboard — mark user as onboarded after questionnaire
+router.post('/onboard', authenticate, async (req: AuthRequest, res: Response) => {
+  await prisma.user.update({ where: { id: req.userId }, data: { hasOnboarded: true } });
+  res.json({ ok: true });
+});
+
+// DELETE /api/auth/account — permanently delete account and all associated data
+router.delete('/account', authenticate, async (req: AuthRequest, res: Response) => {
+  await prisma.user.delete({ where: { id: req.userId } });
+  res.json({ ok: true });
+});
+
+export default router;

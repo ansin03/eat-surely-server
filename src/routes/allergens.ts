@@ -1,0 +1,50 @@
+import { Router, Response } from 'express';
+import { PrismaClient } from '@prisma/client';
+import { authenticate, AuthRequest } from '../middleware/auth.js';
+
+const router = Router();
+const prisma = new PrismaClient();
+
+// GET /api/allergens
+router.get('/', authenticate, async (req: AuthRequest, res: Response) => {
+  const allergens = await prisma.allergen.findMany({ where: { userId: req.userId } });
+  res.json(allergens);
+});
+
+const VALID_SEVERITIES = new Set(['fatal', 'intolerance', 'mild']);
+
+// PUT /api/allergens — replace all allergens for user
+router.put('/', authenticate, async (req: AuthRequest, res: Response) => {
+  const { allergens } = req.body;
+  if (!Array.isArray(allergens)) { res.status(400).json({ error: 'allergens must be an array.' }); return; }
+  if (allergens.length > 100) { res.status(400).json({ error: 'Too many allergens (max 100).' }); return; }
+
+  for (let i = 0; i < allergens.length; i++) {
+    const a = allergens[i];
+    if (typeof a.name !== 'string' || a.name.trim().length === 0 || a.name.length > 100) {
+      res.status(400).json({ error: `allergens[${i}].name must be a non-empty string (max 100 chars).` }); return;
+    }
+    if (typeof a.enabled !== 'boolean') {
+      res.status(400).json({ error: `allergens[${i}].enabled must be a boolean.` }); return;
+    }
+    if (!VALID_SEVERITIES.has(a.severity)) {
+      res.status(400).json({ error: `allergens[${i}].severity must be one of: fatal, intolerance, mild.` }); return;
+    }
+  }
+
+  await prisma.allergen.deleteMany({ where: { userId: req.userId } });
+  await prisma.allergen.createMany({
+    data: allergens.map((a: any) => ({
+      name:     a.name.trim(),
+      enabled:  a.enabled,
+      severity: a.severity,
+      emoji:    typeof a.emoji === 'string' ? a.emoji.slice(0, 10) : '⚠️',
+      userId:   req.userId!,
+    })),
+  });
+
+  const updated = await prisma.allergen.findMany({ where: { userId: req.userId } });
+  res.json(updated);
+});
+
+export default router;

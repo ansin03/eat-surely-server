@@ -1,0 +1,48 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String     @id @default(cuid())
+  name         String
+  email        String     @unique
+  password     String
+  hasOnboarded   Boolean    @default(false)
+  resetOtp       String?
+  resetOtpExpiry DateTime?
+  createdAt      DateTime   @default(now())
+  allergens    Allergen[]
+  scans        Scan[]
+}
+
+model Allergen {
+  id       String  @id @default(cuid())
+  name     String
+  enabled  Boolean @default(true)
+  severity String
+  emoji    String
+  userId   String
+  user     User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Scan {
+  id                String   @id @default(cuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productName       String?
+  barcode           String?
+  ingredients       String[]
+  detectedAllergens Json
+  traceAllergens    Json
+  originalLanguage  String   @default("English")
+  translation       String?
+  safetyRating      String
+  nutritionalInfo   Json?
+  imageUrl          String?
+  createdAt         DateTime @default(now())
+}
