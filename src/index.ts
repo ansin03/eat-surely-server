@@ -1,12 +1,14 @@
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
 import authRoutes from './routes/auth.js';
 import analyzeRoutes from './routes/analyze.js';
 import allergensRoutes from './routes/allergens.js';
 import historyRoutes from './routes/history.js';
 
-dotenv.config();
+// Env vars are loaded before this module graph evaluates, via node's
+// --env-file flag (see package.json scripts) — NOT dotenv.config() here,
+// since ESM import hoisting would run the route files' `new PrismaClient()`
+// before a same-file dotenv.config() call ever executes.
 
 // Fail fast if critical env vars are missing
 const REQUIRED_ENV = ['DATABASE_URL', 'JWT_SECRET', 'OPENAI_API_KEY'];
