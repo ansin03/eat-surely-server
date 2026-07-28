@@ -1,0 +1,42 @@
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Which environment to deploy'
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Set target branch
+        id: branch
+        run: |
+          if [ "${{ inputs.environment }}" = "production" ]; then
+            echo "name=main" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=dev" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ubuntu
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            cd eat-surely-server
+            git fetch origin
+            git checkout ${{ steps.branch.outputs.name }}
+            git reset --hard origin/${{ steps.branch.outputs.name }}
+            npm install
+            npm run build
+            pm2 restart eatsurely-${{ inputs.environment }}
+            pm2 save
