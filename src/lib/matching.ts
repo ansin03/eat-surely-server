@@ -86,7 +86,7 @@ const GROUPS: Record<string, string[]> = {
 };
 
 const clean = (s: string) =>
-  s.replace(/[™®©]/g, ' ').toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[\u2018\u2019]/g, "'").replace(/[-_\u2010-\u2015]/g, ' ').replace(/\s+/g, ' ').trim();
+  s.replace(/[™®©]/g, ' ').toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[\u2018\u2019]/g, "'").replace(/ [-\u2010-\u2015]+ /g, ', ').replace(/[-_\u2010-\u2015]/g, ' ').replace(/\s+/g, ' ').trim();
 
 function singular(s: string): string {
   if (/[^aeiou]ies$/.test(s)) return s.slice(0, -3) + 'y';
@@ -102,7 +102,7 @@ function wordPattern(term: string): RegExp {
   if (UNSPACED.test(term)) return new RegExp(esc(term), 'u');
   // "E220", "E-220", "E 220" and "INS 220" are the same additive.
   const additive = /^e(\d{3,4})$/.exec(term);
-  if (additive) return new RegExp(`(?<!\\p{L})(?:e|ins) ?${additive[1]}(?!\\d)`, 'u');
+  if (additive) return new RegExp(`(?<!\\p{Script=Latin})(?:e|ins) ?${additive[1]}(?!\\d)`, 'u');
   const base = singular(term);
   const plural = base.endsWith('y') ? `${esc(base.slice(0, -1))}(?:y|ies|ys)` : `${esc(base)}(?:e?s)?`;
   // Only a letter of the same alphabet continues a word: "milk1", "milk10%" and "含milk" all count.
@@ -130,9 +130,17 @@ export function builtInKeys(name: string): string[] {
 
 const NAMED = '(?:gluten|wheat|dairy|milk|lactose|casein|eggs?|(?:tree )?nuts?|peanuts?|soya?|sesame|fish|shellfish|sulphites?|sulfites?)';
 // "gluten-free": the word is there to say the allergen is not. Not "egg free range" or "milk free from hormones".
-const FREE = new RegExp(`\\b${NAMED} free\\b(?! (?:range|from|of)\\b)`, 'g');
-// "contains no peanuts", "free from milk, eggs and soy". A plain comma list could run into the ingredients, so it must end in and/or.
-const NEGATED = new RegExp(`\\b(?:contains? no|do(?:es)? not contain(?: any)?|without(?: any)?|free (?:from|of)) ${NAMED}(?:(?:, ${NAMED})*,? (?:and|or) ${NAMED})?\\b(?! ?(?:-|free))`, 'gi');
+const FREE = new RegExp(`\\b${NAMED}[ -]free\\b(?! (?:range|from|of)\\b)`, 'gi');
+// "contains no peanuts", "free from milk, eggs and soy". Must end there: in "contains no nuts and milk powder" only the nuts are ruled out.
+const NEGATED = new RegExp(`\\b(?:contains? no|do(?:es)? not contain(?: any)?|without(?: any)?|free (?:from|of)) ${NAMED}(?:(?:, ${NAMED})*,? (?:and|or) ${NAMED})?(?: products?)?(?= *(?:$|[^\\p{L} -]|(?:and|or)\\b))`, 'giu');
+// "cannot guarantee free from nuts" and "not gluten free" mean the opposite.
+const DOUBT = /\b(?:not|cannot|can't|cant|can not|isn't|aren't|won't|unable|unsuitable|never|guaranteed?|no longer)\b/i;
+
+/** Remove "free from" claims, unless the sentence casts doubt on them. */
+function stripClaims(sentence: string): string {
+  const rest = sentence.replace(NEGATED, ' ').replace(FREE, ' ');
+  return DOUBT.test(rest.replace(/\u2019/g, "'")) ? sentence : rest;
+}
 
 // These exceptions can hide a real allergen, so they only cover the plain ingredient:
 // "almond milk" but not "almond milk chocolate", "almond butter" but not "almond butter cookies".
@@ -153,30 +161,35 @@ const CLEAN_SYNONYMS: Record<string, string[]> =
 // "nuts" with no kind given. Named kinds are found by their own names.
 const PLAIN_NUTS = /(?<!\p{L})(?<!(?:tree|pine|brazil|ground|monkey|beer|hickory|macadamia|shea|tiger|cashew|pistachio|almond|walnut|pecan|hazel|hazelnut|soya?|corn|kola|cola|betel|ginkgo) )nuts?(?!\p{L})/u;
 
-function mentionsKey(prepared: string, key: string): boolean {
-  let t = prepared.replace(NEGATED, ' ');
-  if (key === 'dairy') for (const re of NOT_DAIRY) t = t.replace(re, ' ');
+function mentionsKey(prepared: string, key: string, trustClaims: boolean): boolean {
+  let t = prepared;
+  // Only oats described as gluten-free themselves. Gluten-free wheat starch is still wheat.
+  if (key === 'gluten' && trustClaims && !DOUBT.test(t)) t = t.replace(/\bgluten free (?:(?:organic|rolled|whole|wholegrain|grain|steel|cut|jumbo) )*oats?(?: (?:flour|bran|flakes))?\b/g, ' ');
+  // In "Contains: wheat soy milk" the words are a list, not "soy milk".
+  if (key === 'dairy' && !/\b(?:contains?|allergens?|allergy)\b/.test(t)) for (const re of NOT_DAIRY) t = t.replace(re, ' ');
   if (key === 'eggs') for (const re of NOT_EGG) t = t.replace(re, ' ');
   if (key === 'tree nuts') t = t.replace(/\bwater chestnuts?\b|\b(?:kola|cola|corn|soya?) nuts?\b/g, ' ');
   if (key === 'molluscs') t = t.replace(/\boyster mushrooms?\b/g, ' ');
   if (key === 'fish' || key === 'shellfish') t = t.replace(NOT_SEAFOOD, ' ');
-  if (key === 'soy' && /\b(?:sunflower|rapeseed|canola)\b/.test(t)) t = t.replace(/\be ?322\b/g, ' ');
-  // Only oats described as gluten-free themselves. Gluten-free wheat starch is still wheat.
-  if (key === 'gluten') t = t.replace(/\bgluten free (?:(?:organic|rolled|whole|wholegrain|grain|steel|cut|jumbo) )*oats?(?: (?:flour|bran|flakes))?\b/g, ' ');
-  t = t.replace(FREE, ' ');
+  // E322 is lecithin, usually from soy, unless the lecithin itself is named as something else.
+  if (key === 'soy') t = t.replace(/\b(?:sunflower|rapeseed|canola) lecithins?[ (:]*e ?322\b|\be ?322[ ():]*(?:from )?(?:sunflower|rapeseed|canola)\b(?! oil)/g, ' ');
+  if (trustClaims) t = stripClaims(t);
   if ((key === 'peanuts' || key === 'tree nuts') && PLAIN_NUTS.test(t)) return true;
   if (GROUPS.seafood.includes(key) && hasWord(t, 'seafood')) return true;
   if (key === 'molluscs' && hasWord(t, 'shellfish')) return true;
   return hasWord(t, key) || CLEAN_SYNONYMS[key].some(s => hasWord(t, s));
 }
 
-/** Does this label text mention something the user avoids? */
-export function mentions(text: string, allergenName: string): boolean {
+/**
+ * Does this label text mention something the user avoids?
+ * `trustClaims` is false when the surrounding sentence casts doubt on a "free from" claim.
+ */
+export function mentions(text: string, allergenName: string, trustClaims = true): boolean {
   const t = clean(text), n = clean(allergenName);
   if (n === '') return false;
   const keys = builtInKeys(n);
-  if (keys.length > 0) return keys.some(k => mentionsKey(t, k));
-  return hasWord(t.replace(NEGATED, ' ').replace(FREE, ' '), n);
+  if (keys.length > 0) return keys.some(k => mentionsKey(t, k, trustClaims));
+  return hasWord(trustClaims ? stripClaims(t) : t, n);
 }
 
 function isExactly(term: string, key: string): boolean {
@@ -206,12 +219,14 @@ export interface TextHit { text: string; names: string[]; trace: boolean }
 
 /** Find the user's allergens in label text: ingredient lines, translations and "may contain" statements. */
 export function scanText(texts: string[], userAllergens: string[]): TextHit[] {
-  return texts.flatMap(t => t.replace(NEGATED, ' ').split(/[.;\n]+/)).flatMap(sentence => {
+  return texts.flatMap(t => t.split(/[.;\n]+/)).flatMap(raw => {
+    const sentence = stripClaims(raw);
+    const trust = !DOUBT.test(sentence);
     const start = sentence.search(TRACE);
     const listed = start < 0 ? sentence : sentence.slice(0, start);
     // Split a list into ingredients, but keep brackets with the ingredient they belong to.
     const pieces = listed.split(/,(?![^(\[]*[)\]])/).map(text => ({ text, trace: false }));
     if (start >= 0) pieces.push({ text: sentence.slice(start), trace: true });
-    return pieces.map(p => ({ ...p, text: p.text.trim(), names: userAllergens.filter(a => mentions(p.text, a)) }));
+    return pieces.map(p => ({ ...p, text: p.text.trim(), names: userAllergens.filter(a => mentions(p.text, a, trust)) }));
   }).filter(h => h.names.length > 0);
 }
