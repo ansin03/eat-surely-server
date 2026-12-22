@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "NODE_ENV=development tsx watch --env-file=.env.development src/index.ts",
     "build": "tsc",
+    "test": "node --import tsx --experimental-test-module-mocks --test test/*.test.ts",
     "start": "NODE_ENV=production node --env-file=.env.production dist/index.js",
     "db:generate": "prisma generate",
     "db:migrate:dev": "dotenv -e .env.development -- prisma migrate dev",

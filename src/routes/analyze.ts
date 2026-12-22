@@ -1,176 +1,35 @@
 import { Router, Request, Response } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { wrap } from '../middleware/wrap.js';
+import { optionalUserId } from '../middleware/auth.js';
+import { finaliseResult, responseSchema } from '../lib/allergens.js';
 
 const router = Router();
 
 const analyzeLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
   max: 10,
-  keyGenerator: (req) => ipKeyGenerator(req.ip ?? ''),
+  // Signed-in users get their own allowance; guests are counted by address.
+  keyGenerator: (req) => { const id = optionalUserId(req); return id ? `user:${id}` : ipKeyGenerator(req.ip ?? ''); },
   message: { error: 'Too many scan requests. Please wait a moment and try again.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
 
-// Comprehensive synonym map: canonical allergen name (lowercase) → known variants/derivatives
-const ALLERGEN_SYNONYMS: Record<string, string[]> = {
-  'dairy':      ['milk', 'milks', 'whole milk', 'skim milk', 'milk solids', 'milk powder', 'milk protein',
-                 'milk protein concentrate', 'milk protein isolate', 'skim milk powder', 'dry milk',
-                 'casein', 'caseinate', 'sodium caseinate', 'calcium caseinate', 'whey', 'whey powder',
-                 'whey protein', 'whey protein concentrate', 'whey protein isolate', 'sweet whey',
-                 'lactose', 'lactalbumin', 'lactoglobulin', 'butter', 'buttermilk',
-                 'butterfat', 'cream', 'ghee', 'cheese', 'curds', 'yogurt', 'yoghurt', 'kefir',
-                 'lactulose', 'nougat', 'recaldent', 'nisin'],
-  'peanuts':    ['peanut', 'peanuts', 'groundnut', 'groundnuts', 'ground nut', 'ground nuts',
-                 'arachis oil', 'monkey nuts', 'beer nuts', 'mixed nuts', 'peanut butter',
-                 'peanut flour', 'peanut oil', 'peanut protein', 'peanut extract',
-                 'defatted peanut flour', 'roasted peanuts', 'dry roasted peanuts'],
-  'gluten':     ['wheat', 'wheat flour', 'wheat starch', 'wheat protein', 'wheat germ', 'wheat bran',
-                 'spelt', 'kamut', 'einkorn', 'emmer', 'farro', 'durum', 'semolina', 'triticale',
-                 'rye', 'barley', 'barley malt', 'malt', 'malt extract', 'malt vinegar',
-                 'oats', 'oat flour', 'triticum', 'hordeum', 'secale', 'avena', 'bulgur', 'couscous',
-                 'seitan', 'fu', 'mir'],
-  'eggs':       ['egg', 'egg white', 'egg yolk', 'egg powder', 'egg solids', 'dried egg',
-                 'albumin', 'albumen', 'globulin', 'lysozyme', 'mayonnaise', 'meringue',
-                 'ovalbumin', 'ovomucin', 'ovomucoid', 'ovovitellin', 'silici albuminate',
-                 'livetin', 'vitellin', 'e1105'],
-  'soy':        ['soya', 'soybean', 'soy bean', 'soy protein', 'soy flour', 'soy milk',
-                 'soy sauce', 'shoyu', 'tamari', 'miso', 'tempeh', 'tofu', 'edamame',
-                 'textured vegetable protein', 'tvp', 'hydrolyzed soy protein', 'kinako',
-                 'okara', 'soy lecithin', 'e322'],
-  'tree nuts':  ['almond', 'almonds', 'cashew', 'cashews', 'walnut', 'walnuts', 'pecan', 'pecans',
-                 'pistachio', 'pistachios', 'brazil nut', 'brazil nuts', 'hazelnut', 'hazelnuts',
-                 'macadamia', 'macadamia nut', 'pine nut', 'pine nuts', 'chestnut', 'chestnuts',
-                 'hickory nut', 'beechnut', 'coconut', 'shea nut', 'praline', 'marzipan',
-                 'gianduja', 'nougat', 'nut oil', 'nut extract'],
-  'shellfish':  ['shrimp', 'prawns', 'prawn', 'crab', 'lobster', 'crayfish', 'langoustine',
-                 'barnacle', 'krill', 'scampi'],
-  'fish':       ['cod', 'salmon', 'tuna', 'halibut', 'trout', 'bass', 'flounder', 'haddock',
-                 'anchovy', 'anchovies', 'sardine', 'sardines', 'tilapia', 'catfish', 'mahi',
-                 'pollock', 'herring', 'pike', 'perch', 'snapper', 'swordfish', 'mackerel',
-                 'fish sauce', 'worcestershire sauce', 'caesar dressing', 'bouillabaisse',
-                 'fish stock', 'fish extract', 'surimi', 'imitation crab'],
-  'sesame':     ['sesame seed', 'sesame seeds', 'sesame oil', 'tahini', 'til', 'gingelly',
-                 'benne', 'sesame flour'],
-  'mustard':    ['mustard seed', 'mustard seeds', 'mustard powder', 'mustard oil', 'mustard flour',
-                 'mustard leaves', 'mustard greens'],
-  'celery':     ['celery seed', 'celery seeds', 'celeriac', 'celery salt', 'celery oil',
-                 'celery powder'],
-  'lupin':      ['lupin flour', 'lupin seed', 'lupin bean', 'lupine', 'lupin protein'],
-  'sulphites':  ['sulphur dioxide', 'sulfur dioxide', 'sodium sulphite', 'sodium sulfite',
-                 'sodium bisulphite', 'sodium bisulfite', 'sodium metabisulphite',
-                 'sodium metabisulfite', 'potassium bisulphite', 'potassium bisulfite',
-                 'potassium metabisulphite', 'potassium metabisulfite', 'e220', 'e221', 'e222',
-                 'e223', 'e224', 'e225', 'e226', 'e227', 'e228'],
-  'molluscs':   ['squid', 'octopus', 'cuttlefish', 'clam', 'clams', 'oyster', 'oysters',
-                 'mussel', 'mussels', 'scallop', 'scallops', 'abalone', 'snail', 'escargot',
-                 'whelk', 'periwinkle'],
-};
-
-/**
- * Cross-validate that an ingredient text actually relates to the resolved allergen.
- * Prevents AI hallucinations like mapping "whey (milk)" → "Eggs".
- * For custom allergens not in the built-in dictionary, we trust the AI.
- */
-function isIngredientValidMatch(ingredient: string, allergenName: string): boolean {
-  const ingLower = ingredient.toLowerCase();
-  const key = allergenName.toLowerCase();
-
-  const wholeWord = (term: string) => {
-    const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(?<![a-zA-Z])${esc}(?![a-zA-Z])`, 'i').test(ingLower);
-  };
-
-  // Whole-word match on allergen name itself
-  if (wholeWord(key)) return true;
-
-  // De-pluralised match: "peanuts" → "peanut" catches "peanut flour", "peanut oil" etc.
-  const root = key.replace(/s$/, '');
-  if (root.length >= 3 && wholeWord(root)) return true;
-
-  // Match via synonym dictionary
-  const synonyms = ALLERGEN_SYNONYMS[key] ?? [];
-  if (synonyms.some(s => wholeWord(s))) return true;
-
-  // Custom allergen not in our built-in dictionary — trust the AI
-  if (!(key in ALLERGEN_SYNONYMS)) return true;
-
-  return false;
-}
-
-/**
- * Given a term the AI returned (e.g. "casein"), find the canonical user allergen name
- * (e.g. "Dairy") from the user's allergen list, using the synonym map as a bridge.
- */
-function resolveToUserAllergen(aiTerm: string, userAllergens: string[]): string | null {
-  const termLower = aiTerm.toLowerCase().trim();
-  for (const userAllergen of userAllergens) {
-    const key = userAllergen.toLowerCase();
-    // Direct match
-    if (termLower === key) return userAllergen;
-    // Synonym match via built-in map — exact match only (no substring)
-    const synonyms = ALLERGEN_SYNONYMS[key] ?? [];
-    if (synonyms.some(s => termLower === s)) return userAllergen;
-    // AI term starts with the user allergen name (e.g. "peanut butter" → "peanuts")
-    // but only if the allergen name is at least 4 chars to avoid short false matches
-    if (key.length >= 4 && termLower.startsWith(key)) return userAllergen;
-  }
-  return null;
-}
-
-/**
- * Normalise matchedAllergens in the AI response so they map back to the user's
- * own allergen names (e.g. "casein" → "Dairy", "albumin" → "Eggs").
- */
-function normaliseAllergenResponse(
-  parsed: any,
-  userAllergens: string[],
-): any {
-  // Skip English-only cross-validation for non-English labels — the synonym
-  // dictionary only contains English terms so Spanish/French/etc. ingredient
-  // text ("Leche", "Huevos", "Almendras") would be incorrectly dropped.
-  const isEnglishLabel = !parsed.originalLanguage ||
-    parsed.originalLanguage.toLowerCase().includes('english');
-
-  if (Array.isArray(parsed.detectedAllergens)) {
-    parsed.detectedAllergens = parsed.detectedAllergens
-      .map((d: any) => ({
-        ...d,
-        matchedAllergens: (d.matchedAllergens as string[])
-          .map(m => resolveToUserAllergen(m, userAllergens))
-          .filter((v): v is string => v !== null)           // drop terms that didn't map to a user allergen
-          .filter((v, i, arr) => arr.indexOf(v) === i),    // deduplicate
-      }))
-      .filter((d: any) => {
-        if (d.matchedAllergens.length === 0) return false; // nothing resolved — drop entry
-        // Cross-validate only for English labels — for other languages trust the AI,
-        // since our synonym dictionary is English-only.
-        if (!isEnglishLabel) return true;
-        return d.matchedAllergens.some((name: string) => isIngredientValidMatch(d.ingredient, name));
-      });
-  }
-  if (Array.isArray(parsed.traceAllergens)) {
-    parsed.traceAllergens = parsed.traceAllergens
-      .map((t: any) => ({
-        ...t,
-        allergens: (t.allergens as string[])
-          .map(a => resolveToUserAllergen(a, userAllergens))
-          .filter((v): v is string => v !== null)
-          .filter((v, i, arr) => arr.indexOf(v) === i),
-      }))
-      .filter((t: any) => t.allergens.length > 0);
-  }
-  return parsed;
-}
+const COMMON_ALLERGENS = ['peanuts', 'dairy', 'gluten', 'eggs', 'soy', 'tree nuts', 'shellfish', 'fish', 'sesame'];
 
 // POST /api/analyze — open to guests and authenticated users
-router.post('/', analyzeLimiter, async (req: Request, res: Response) => {
+router.post('/', analyzeLimiter, wrap(async (req: Request, res: Response) => {
   const { base64Image, userAllergens } = req.body;
-  if (!base64Image) { res.status(400).json({ error: 'base64Image is required.' }); return; }
+  if (typeof base64Image !== 'string' || !base64Image) { res.status(400).json({ error: 'base64Image is required.' }); return; }
 
-  const allergenList = Array.isArray(userAllergens) && userAllergens.length > 0
-    ? userAllergens.join(', ')
-    : 'common allergens (peanuts, dairy, gluten, eggs, soy, tree nuts, shellfish, fish, sesame)';
+  const requested: unknown[] = Array.isArray(userAllergens) ? userAllergens : [];
+  if (requested.length > 100 || requested.some(a => typeof a !== 'string' || a.length > 100)) {
+    res.status(400).json({ error: 'userAllergens must be up to 100 names of at most 100 characters.' }); return;
+  }
+  const cleaned = [...new Set((requested as string[]).map(a => a.trim()).filter(Boolean))];
+  const allergenNames = cleaned.length > 0 ? cleaned : COMMON_ALLERGENS;
+  const allergenList = allergenNames.join(', ');
 
   const prompt = `Analyze this food product label image thoroughly.
 
@@ -189,8 +48,11 @@ FIRST — assess image quality and completeness:
    - "Dairy" matches "casein", "whey", "lactose", "milk solids", "butter", "cream".
    - Flag it even if it is not a traditional medical allergen — the user has chosen to avoid it.
 4. If the label is not in English, translate the full ingredient list to English.
+   List ONLY ingredients that match one of the items above, always with the matching item. Do not list ingredients that match nothing.
 5. For each matched item present as a direct ingredient, specify the exact ingredient text from the label and explain why it matches.
 6. For cross-contamination / "may contain" / trace warnings on the label, list each as a traceAllergen with which allergens from [${allergenList}] are at risk and the exact warning text from the label.
+   In both lists, use ONLY these exact names, in English, whatever language the label is in: ${JSON.stringify(allergenNames)}.
+   A general warning such as "may contain nuts" applies to every listed item it could cover (both peanuts and tree nuts).
 7. Assign a safety rating:
    - "safe"    → none of the listed allergens found, no trace warnings
    - "warning" → only "may contain" / trace / cross-contamination warnings for listed allergens
@@ -237,9 +99,8 @@ Respond ONLY with valid JSON in this exact shape:
     throw lastError;
   }
 
-  let openaiRes: globalThis.Response;
-  try {
-    openaiRes = await fetchWithRetry('https://api.openai.com/v1/chat/completions', {
+  const askOpenAI = (responseFormat: object) =>
+    fetchWithRetry('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -247,7 +108,7 @@ Respond ONLY with valid JSON in this exact shape:
       },
       body: JSON.stringify({
         model: 'gpt-4o-mini',
-        response_format: { type: 'json_object' },
+        response_format: responseFormat,
         messages: [
           {
             role: 'user',
@@ -259,6 +120,16 @@ Respond ONLY with valid JSON in this exact shape:
         ],
       }),
     });
+
+  let openaiRes: globalThis.Response;
+  try {
+    openaiRes = await askOpenAI(responseSchema(allergenNames));
+    if (openaiRes.status === 400) {
+      // e.g. a custom allergen name the schema can't express. finaliseResult
+      // still guards the free-form reply.
+      console.warn('[analyze] structured request rejected, retrying without a schema');
+      openaiRes = await askOpenAI({ type: 'json_object' });
+    }
   } catch (err) {
     const msg = (err as Error).message?.includes('abort')
       ? 'Analysis timed out. Please try again.'
@@ -285,19 +156,11 @@ Respond ONLY with valid JSON in this exact shape:
   }
 
   const validRatings = ['safe', 'warning', 'danger', 'unknown'];
-  if (typeof parsed.ingredientsVisible !== 'boolean' || !validRatings.includes(parsed.safetyRating)) {
+  if (!parsed || typeof parsed.ingredientsVisible !== 'boolean' || !validRatings.includes(parsed.safetyRating)) {
     res.status(502).json({ error: 'AI response was incomplete. Please try again.' }); return;
   }
 
-  if (!Array.isArray(parsed.ingredients))        parsed.ingredients = [];
-  if (!Array.isArray(parsed.detectedAllergens))  parsed.detectedAllergens = [];
-  if (!Array.isArray(parsed.traceAllergens))     parsed.traceAllergens = [];
-
-  // Normalise AI-returned allergen names back to the user's own allergen names
-  const userAllergenNames = Array.isArray(userAllergens) ? userAllergens : [];
-  const normalised = normaliseAllergenResponse(parsed, userAllergenNames);
-
-  res.json({ ...normalised, timestamp: Date.now() });
-});
+  res.json({ ...finaliseResult(parsed, allergenNames), timestamp: Date.now() });
+}));
 
 export default router;

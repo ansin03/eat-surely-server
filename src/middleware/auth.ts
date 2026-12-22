@@ -22,3 +22,12 @@ export function authenticate(req: AuthRequest, res: Response, next: NextFunction
     res.status(401).json({ error: 'Invalid or expired token' });
   }
 }
+
+/** The signed-in user's id, or undefined for guests and bad tokens. */
+export function optionalUserId(req: Request): string | undefined {
+  try {
+    return (jwt.verify((req.headers.authorization ?? '').replace(/^Bearer /, ''), JWT_SECRET) as { userId?: string }).userId;
+  } catch {
+    return undefined;
+  }
+}
