@@ -12,16 +12,21 @@ process.env.JWT_SECRET = 'test-secret';
 let list: any[] = [{ name: 'Peanuts' }];
 let failCreate = false;
 let locks = 0;
+let onboarded = '';
+let scans: any[] | null = null;
 const user = { id: 'u1', email: 'a@b.co', password: '', resetOtp: bcrypt.hashSync('123456', 4), resetOtpExpiry: new Date(Date.now() + 9e5) };
 class PrismaClient {
-  user = { findUnique: async () => user, update: async () => user };
+  user = { findUnique: async () => user, update: async () => user, updateMany: ({ where }: any) => () => { onboarded = where.id; } };
   allergen = {
     deleteMany: () => () => { list = []; },
     createMany: ({ data }: any) => () => { if (failCreate) throw new Error('db down'); list = data; },
     findMany: () => () => list,
   };
   $executeRaw = () => () => { locks++; };
-  scan = { findMany: async () => { throw new Error('db down'); } };
+  scan = {
+    findMany: async () => { if (!scans) throw new Error('db down'); return scans; },
+    create: async ({ data }: any) => { scans = [{ id: 's1', createdAt: new Date(), ...data }]; return scans[0]; },
+  };
   async $transaction(ops: (() => unknown)[]) {
     const backup = list;
     try { return ops.map(op => op()); } catch (e) { list = backup; throw e; }
@@ -43,7 +48,7 @@ before(async () => {
   app.use('/auth', (await import('../src/routes/auth.js')).default);
   app.use('/history', (await import('../src/routes/history.js')).default);
   app.use('/analyze', (await import('../src/routes/analyze.js')).default);
-  app.use((_e: any, _q: any, res: any, _n: any) => res.status(500).json({ error: 'x' }));
+  app.use((await import('../src/middleware/errors.js')).errorHandler);
   await new Promise<void>(r => { server = app.listen(0, r); });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -59,6 +64,9 @@ test('failed save keeps the old allergen list and reports the error', async () =
   assert.equal((await call('PUT', '/allergens', dairy)).status, 200);
   assert.equal(list[0].name, 'Dairy');
   assert.equal(locks, 2);
+  assert.equal(onboarded, 'u1');
+  assert.equal((await call('PUT', '/allergens', { allergens: [] })).status, 200);
+  assert.equal(onboarded, '');
 });
 
 test('reset code guesses stop after 5, even with the right code', async () => {
@@ -102,4 +110,23 @@ test('odd input is refused, not crashed on', { timeout: 3000 }, async () => {
   for (const path of ['/auth/login', '/auth/signup', '/auth/forgot-password', '/auth/reset-password']) {
     assert.equal((await call('POST', path, { name: 1, email: { a: 1 }, password: ['x'] })).status, 400, path);
   }
+});
+
+test('history remembers which allergens a scan checked', async () => {
+  const get = async () => (await (await realFetch(base + '/history', { headers: { Authorization: `Bearer ${jwt.sign({ userId: 'u1' }, 'test-secret')}` } })).json())[0];
+  await call('POST', '/history', { ingredients: [], safetyRating: 'safe', checkedAllergens: ['Peanuts'], nutritionalInfo: { calories: '5' } });
+  assert.deepEqual([(await get()).checkedAllergens, (await get()).nutritionalInfo], [['Peanuts'], { calories: '5' }]);
+  await call('POST', '/history', { ingredients: [], safetyRating: 'safe', nutritionalInfo: null });
+  assert.equal((await get()).checkedAllergens, undefined);
+});
+
+test('correct logins are never locked out', async () => {
+  user.password = bcrypt.hashSync('right-one', 4);
+  for (let i = 0; i < 8; i++) assert.equal((await call('POST', '/auth/login', { email: 'l@l.co', password: 'right-one' })).status, 200);
+  for (let i = 0; i < 5; i++) assert.equal((await call('POST', '/auth/login', { email: 'l@l.co', password: 'nope' })).status, 401);
+  assert.equal((await call('POST', '/auth/login', { email: 'l@l.co', password: 'nope' })).status, 429);
+});
+
+test('unreadable JSON is a 400, not a server error', async () => {
+  assert.equal((await realFetch(base + '/auth/login', { method: 'POST', body: '{oops', headers: { 'Content-Type': 'application/json' } })).status, 400);
 });

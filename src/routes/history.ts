@@ -6,6 +6,16 @@ import { authenticate, AuthRequest } from '../middleware/auth.js';
 const router = Router();
 const prisma = new PrismaClient();
 
+// Which allergens a scan looked for is kept inside the nutritionalInfo JSON, so
+// no database change is needed. The app needs it to know what an old "safe" covers.
+const pack = (info: any, checked: unknown) =>
+  Array.isArray(checked) ? { ...(info && typeof info === 'object' ? info : {}), _checkedAllergens: checked.filter(c => typeof c === 'string') } : info ?? undefined;
+function unpack(stored: any) {
+  if (!stored || typeof stored !== 'object') return { nutritionalInfo: undefined, checkedAllergens: undefined };
+  const { _checkedAllergens, ...info } = stored;
+  return { nutritionalInfo: Object.keys(info).length > 0 ? info : undefined, checkedAllergens: _checkedAllergens };
+}
+
 // GET /api/history
 router.get('/', authenticate, wrap(async (req: AuthRequest, res: Response) => {
   const scans = await prisma.scan.findMany({
@@ -25,7 +35,7 @@ router.get('/', authenticate, wrap(async (req: AuthRequest, res: Response) => {
     originalLanguage: s.originalLanguage,
     translation:      s.translation ?? undefined,
     safetyRating:     s.safetyRating as 'safe' | 'warning' | 'danger',
-    nutritionalInfo:  s.nutritionalInfo ?? undefined,
+    ...unpack(s.nutritionalInfo),
     imageUrl:         s.imageUrl ?? undefined,
     timestamp:        s.createdAt.getTime(),
   })));
@@ -45,7 +55,7 @@ router.post('/', authenticate, wrap(async (req: AuthRequest, res: Response) => {
       originalLanguage: b.originalLanguage ?? 'English',
       translation:      b.translation,
       safetyRating:     b.safetyRating,
-      nutritionalInfo:  b.nutritionalInfo,
+      nutritionalInfo:  pack(b.nutritionalInfo, b.checkedAllergens),
       imageUrl:         b.imageUrl,
     },
   });

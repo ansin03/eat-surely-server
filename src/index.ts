@@ -1,9 +1,10 @@
-import express, { Request, Response, NextFunction } from 'express';
+import express, { Request, Response } from 'express';
 import cors from 'cors';
 import authRoutes from './routes/auth.js';
 import analyzeRoutes from './routes/analyze.js';
 import allergensRoutes from './routes/allergens.js';
 import historyRoutes from './routes/history.js';
+import { errorHandler } from './middleware/errors.js';
 
 // Env vars are loaded before this module graph evaluates, via node's
 // --env-file flag (see package.json scripts) — NOT dotenv.config() here,
@@ -20,6 +21,11 @@ if (missing.length > 0) {
 
 const app = express();
 const PORT = process.env.PORT || 4000;
+// Use the visitor's own address, not the web server's, for rate limits. The default
+// trusts a web server (e.g. Nginx) on this same machine. With another proxy in
+// front, such as Cloudflare, set TRUST_PROXY to the number of proxies.
+const proxy = process.env.TRUST_PROXY ?? 'loopback';
+app.set('trust proxy', /^\d+$/.test(proxy) ? Number(proxy) : proxy);
 app.use(cors({ origin: process.env.CLIENT_URL || 'http://localhost:3000', credentials: true }));
 app.use(express.json({ limit: '15mb' }));
 
@@ -33,15 +39,7 @@ app.use('/api/analyze',   analyzeRoutes);
 app.use('/api/allergens', allergensRoutes);
 app.use('/api/history',   historyRoutes);
 
-// ── Global error handler — logs every unhandled error with context ─────────────
-app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
-  const ts = new Date().toISOString();
-  console.error(`[${ts}] UNHANDLED ERROR — ${req.method} ${req.path}`, {
-    message: err.message,
-    stack: err.stack,
-  });
-  res.status(500).json({ error: 'An unexpected error occurred. Please try again.' });
-});
+app.use(errorHandler);
 
 // ── Log unhandled promise rejections so they appear in PM2 logs ────────────────
 process.on('unhandledRejection', (reason) => {

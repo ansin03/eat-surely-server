@@ -38,7 +38,7 @@ router.put('/', authenticate, async (req: AuthRequest, res: Response, next: Next
     const where = { userId: req.userId };
     // Locking the user row makes overlapping saves wait their turn. Without it,
     // two quick saves can each miss the other's rows and leave duplicates.
-    const [, , , updated] = await prisma.$transaction([
+    const [, , , , updated] = await prisma.$transaction([
       prisma.$executeRaw`SELECT 1 FROM "User" WHERE id = ${req.userId} FOR UPDATE`,
       prisma.allergen.deleteMany({ where }),
       prisma.allergen.createMany({
@@ -50,6 +50,9 @@ router.put('/', authenticate, async (req: AuthRequest, res: Response, next: Next
           userId:   req.userId!,
         })),
       }),
+      // Someone with a saved list has finished setup. Recording it here means
+      // setup can't run again later and replace the list.
+      prisma.user.updateMany({ where: { id: allergens.length > 0 ? req.userId : '' }, data: { hasOnboarded: true } }),
       prisma.allergen.findMany({ where }),
     ]);
     res.json(updated);
