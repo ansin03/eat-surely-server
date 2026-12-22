@@ -5,12 +5,16 @@ import jwt from 'jsonwebtoken';
 import nodemailer from 'nodemailer';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { PrismaClient } from '@prisma/client';
+import { wrap } from '../middleware/wrap.js';
 import { authenticate, AuthRequest } from '../middleware/auth.js';
+
+const emailOrIp = (req: Request) =>
+  (typeof req.body?.email === 'string' && req.body.email.toLowerCase().trim()) || ipKeyGenerator(req.ip ?? '');
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 5,
-  keyGenerator: (req) => (req.body?.email ?? '').toLowerCase().trim() || ipKeyGenerator(req.ip ?? ''),
+  keyGenerator: emailOrIp,
   message: { error: 'Too many login attempts for this account. Please try again in 15 minutes.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -19,7 +23,7 @@ const loginLimiter = rateLimit({
 const forgotPasswordLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
   max: 3,
-  keyGenerator: (req) => (req.body?.email ?? '').toLowerCase().trim() || ipKeyGenerator(req.ip ?? ''),
+  keyGenerator: emailOrIp,
   message: { error: 'Too many reset requests for this email. Please try again in 1 hour.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -29,7 +33,7 @@ const forgotPasswordLimiter = rateLimit({
 const resetPasswordLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // same as the code's lifetime
   max: 5,
-  keyGenerator: (req) => (typeof req.body?.email === 'string' && req.body.email.toLowerCase().trim()) || ipKeyGenerator(req.ip ?? ''),
+  keyGenerator: emailOrIp,
   message: { error: 'Too many attempts. Please try again in 15 minutes.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -54,9 +58,9 @@ function makeToken(userId: string) {
 }
 
 // POST /api/auth/signup
-router.post('/signup', async (req: Request, res: Response) => {
+router.post('/signup', wrap(async (req: Request, res: Response) => {
   const { name, email, password } = req.body;
-  if (!name || !email || !password) {
+  if ([name, email, password].some(v => typeof v !== 'string' || !v.trim())) {
     res.status(400).json({ error: 'Name, email and password are required.' }); return;
   }
   if (password.length < 6) {
@@ -70,12 +74,12 @@ router.post('/signup', async (req: Request, res: Response) => {
     data: { name: name.trim(), email: email.toLowerCase(), password: hashed },
   });
   res.json({ token: makeToken(user.id), user: { id: user.id, name: user.name, email: user.email, hasOnboarded: user.hasOnboarded } });
-});
+}));
 
 // POST /api/auth/login
-router.post('/login', loginLimiter, async (req: Request, res: Response) => {
+router.post('/login', loginLimiter, wrap(async (req: Request, res: Response) => {
   const { email, password } = req.body;
-  if (!email || !password) { res.status(400).json({ error: 'Email and password are required.' }); return; }
+  if ([email, password].some(v => typeof v !== 'string' || !v)) { res.status(400).json({ error: 'Email and password are required.' }); return; }
 
   const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
   if (!user) { res.status(401).json({ error: 'Incorrect email or password.' }); return; }
@@ -84,12 +88,12 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
   if (!valid) { res.status(401).json({ error: 'Incorrect email or password.' }); return; }
 
   res.json({ token: makeToken(user.id), user: { id: user.id, name: user.name, email: user.email, hasOnboarded: user.hasOnboarded } });
-});
+}));
 
 // POST /api/auth/forgot-password — send 6-digit OTP to email
-router.post('/forgot-password', forgotPasswordLimiter, async (req: Request, res: Response) => {
+router.post('/forgot-password', forgotPasswordLimiter, wrap(async (req: Request, res: Response) => {
   const { email } = req.body;
-  if (!email) { res.status(400).json({ error: 'Email is required.' }); return; }
+  if (typeof email !== 'string' || !email) { res.status(400).json({ error: 'Email is required.' }); return; }
 
   const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
   // Always respond OK to avoid user enumeration
@@ -113,10 +117,10 @@ router.post('/forgot-password', forgotPasswordLimiter, async (req: Request, res:
   });
 
   res.json({ ok: true });
-});
+}));
 
 // POST /api/auth/reset-password — verify OTP and set new password
-router.post('/reset-password', resetPasswordLimiter, async (req: Request, res: Response) => {
+router.post('/reset-password', resetPasswordLimiter, wrap(async (req: Request, res: Response) => {
   const { email, otp, newPassword } = req.body;
   if ([email, otp, newPassword].some(v => typeof v !== 'string' || !v)) {
     res.status(400).json({ error: 'Email, code and new password are required.' }); return;
@@ -143,18 +147,18 @@ router.post('/reset-password', resetPasswordLimiter, async (req: Request, res: R
   });
 
   res.json({ ok: true });
-});
+}));
 
 // POST /api/auth/onboard — mark user as onboarded after questionnaire
-router.post('/onboard', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/onboard', authenticate, wrap(async (req: AuthRequest, res: Response) => {
   await prisma.user.update({ where: { id: req.userId }, data: { hasOnboarded: true } });
   res.json({ ok: true });
-});
+}));
 
 // DELETE /api/auth/account — permanently delete account and all associated data
-router.delete('/account', authenticate, async (req: AuthRequest, res: Response) => {
+router.delete('/account', authenticate, wrap(async (req: AuthRequest, res: Response) => {
   await prisma.user.delete({ where: { id: req.userId } });
   res.json({ ok: true });
-});
+}));
 
 export default router;

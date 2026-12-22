@@ -1,15 +1,16 @@
 import { Router, Response, NextFunction } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { authenticate, AuthRequest } from '../middleware/auth.js';
+import { wrap } from '../middleware/wrap.js';
 
 const router = Router();
 const prisma = new PrismaClient();
 
 // GET /api/allergens
-router.get('/', authenticate, async (req: AuthRequest, res: Response) => {
+router.get('/', authenticate, wrap(async (req: AuthRequest, res: Response) => {
   const allergens = await prisma.allergen.findMany({ where: { userId: req.userId } });
   res.json(allergens);
-});
+}));
 
 const VALID_SEVERITIES = new Set(['fatal', 'intolerance', 'mild']);
 
@@ -35,7 +36,10 @@ router.put('/', authenticate, async (req: AuthRequest, res: Response, next: Next
   // One transaction: if saving the new list fails, the old one is kept.
   try {
     const where = { userId: req.userId };
-    const [, , updated] = await prisma.$transaction([
+    // Locking the user row makes overlapping saves wait their turn. Without it,
+    // two quick saves can each miss the other's rows and leave duplicates.
+    const [, , , updated] = await prisma.$transaction([
+      prisma.$executeRaw`SELECT 1 FROM "User" WHERE id = ${req.userId} FOR UPDATE`,
       prisma.allergen.deleteMany({ where }),
       prisma.allergen.createMany({
         data: allergens.map((a: any) => ({

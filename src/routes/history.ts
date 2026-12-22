@@ -1,12 +1,13 @@
 import { Router, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
+import { wrap } from '../middleware/wrap.js';
 import { authenticate, AuthRequest } from '../middleware/auth.js';
 
 const router = Router();
 const prisma = new PrismaClient();
 
 // GET /api/history
-router.get('/', authenticate, async (req: AuthRequest, res: Response) => {
+router.get('/', authenticate, wrap(async (req: AuthRequest, res: Response) => {
   const scans = await prisma.scan.findMany({
     where:   { userId: req.userId },
     orderBy: { createdAt: 'desc' },
@@ -28,10 +29,10 @@ router.get('/', authenticate, async (req: AuthRequest, res: Response) => {
     imageUrl:         s.imageUrl ?? undefined,
     timestamp:        s.createdAt.getTime(),
   })));
-});
+}));
 
 // POST /api/history
-router.post('/', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/', authenticate, wrap(async (req: AuthRequest, res: Response) => {
   const b = req.body;
   const scan = await prisma.scan.create({
     data: {
@@ -49,12 +50,12 @@ router.post('/', authenticate, async (req: AuthRequest, res: Response) => {
     },
   });
   res.json({ id: scan.id });
-});
+}));
 
 // DELETE /api/history
-router.delete('/', authenticate, async (req: AuthRequest, res: Response) => {
+router.delete('/', authenticate, wrap(async (req: AuthRequest, res: Response) => {
   await prisma.scan.deleteMany({ where: { userId: req.userId } });
   res.json({ ok: true });
-});
+}));
 
 export default router;

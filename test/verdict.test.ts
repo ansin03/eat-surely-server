@@ -30,10 +30,15 @@ const cases: [string, object, string[], string, string[]?][] = [
   ['no ingredients read', { ingredients: [] }, ['Peanuts'], 'unknown'],
   ['unreadable photo', { ingredientsVisible: false, imageIssue: 'blurry', safetyRating: 'unknown' }, ['Peanuts'], 'unknown'],
   ['custom allergen', found('sustainable palm oil', ['palm oil']), ['Palm Oil'], 'danger', ['Palm Oil']],
+  ['"nuts" only in the warning text', trace(['Peanuts'], 'May contain nuts'), ['Tree Nuts'], 'warning', ['Tree Nuts']],
+  ['AI said safe despite a nut warning', { traceAllergens: [{ allergens: [], warning: 'May contain nuts' }] }, ['Tree Nuts'], 'warning', ['Tree Nuts']],
+  ['half-understood term', { ...found('x', ['milk and huevo']) }, ['Eggs'], 'unknown'],
   // No false alarms where we can be certain
   ['someone else\'s allergen', found('milk', ['milk']), ['Peanuts'], 'safe'],
   ['almond listed without a match', found('almond', []), ['Peanuts'], 'safe'],
   ['unknown ingredient listed without a match', found('kamaboko', []), ['Fish'], 'unknown'],
+  ['tree nut warning does not hit peanuts', trace(['tree nuts'], 'May contain tree nuts'), ['Peanuts'], 'safe'],
+  ['nut-free facility', { traceAllergens: [{ allergens: [], warning: 'Made in a nut-free facility' }] }, ['Tree Nuts'], 'safe'],
   ['whey is not egg', found('whey (milk)', ['Eggs']), ['Eggs'], 'safe'],
   ['whey is relabelled as dairy', found('whey (milk)', ['Eggs']), ['Eggs', 'Dairy'], 'danger', ['Dairy']],
   ['peanut warning does not hit tree nuts', trace(['peanuts'], 'May contain peanuts'), ['Tree Nuts'], 'safe'],
@@ -52,4 +57,18 @@ for (const [name, over, user, rating, names] of cases) {
 test('malformed entries do not crash', () => {
   const r = finaliseResult(ai({ detectedAllergens: [null, { matchedAllergens: 'x' }], traceAllergens: 'x', safetyRating: 'danger' }), ['Peanuts']);
   assert.equal(r.safetyRating, 'unknown');
+});
+
+test('random AI replies: anything flagged for this user never comes out safe', () => {
+  const pick = <T>(xs: T[]) => xs[Math.floor(Math.random() * xs.length)];
+  const user = ['Peanuts', 'Dairy', 'Tree Nuts', 'Shellfish', 'Palm Oil'];
+  const words = ['sugar', 'kamaboko', 'nuts', 'leche', 'x', '', 'sauce (unknown)'];
+  for (let i = 0; i < 20000; i++) {
+    const direct = Math.random() < 0.5;
+    const over = direct
+      ? { detectedAllergens: [{ ingredient: pick(words), matchedAllergens: [pick(user)], explanation: '' }] }
+      : { traceAllergens: [{ allergens: [pick(user)], warning: pick(words) }] };
+    const r = finaliseResult(ai({ ...over, originalLanguage: pick(['English', 'Spanish']), safetyRating: pick(['safe', 'warning', 'danger', 'unknown']) }), user);
+    assert.notEqual(r.safetyRating, 'safe', JSON.stringify(over));
+  }
 });

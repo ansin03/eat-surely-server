@@ -11,6 +11,7 @@ process.env.JWT_SECRET = 'test-secret';
 // In-memory stand-in for the database. $transaction rolls back like Postgres.
 let list: any[] = [{ name: 'Peanuts' }];
 let failCreate = false;
+let locks = 0;
 const user = { id: 'u1', email: 'a@b.co', password: '', resetOtp: bcrypt.hashSync('123456', 4), resetOtpExpiry: new Date(Date.now() + 9e5) };
 class PrismaClient {
   user = { findUnique: async () => user, update: async () => user };
@@ -19,6 +20,8 @@ class PrismaClient {
     createMany: ({ data }: any) => () => { if (failCreate) throw new Error('db down'); list = data; },
     findMany: () => () => list,
   };
+  $executeRaw = () => () => { locks++; };
+  scan = { findMany: async () => { throw new Error('db down'); } };
   async $transaction(ops: (() => unknown)[]) {
     const backup = list;
     try { return ops.map(op => op()); } catch (e) { list = backup; throw e; }
@@ -38,6 +41,7 @@ before(async () => {
   app.use(express.json());
   app.use('/allergens', (await import('../src/routes/allergens.js')).default);
   app.use('/auth', (await import('../src/routes/auth.js')).default);
+  app.use('/history', (await import('../src/routes/history.js')).default);
   app.use('/analyze', (await import('../src/routes/analyze.js')).default);
   app.use((_e: any, _q: any, res: any, _n: any) => res.status(500).json({ error: 'x' }));
   await new Promise<void>(r => { server = app.listen(0, r); });
@@ -54,6 +58,7 @@ test('failed save keeps the old allergen list and reports the error', async () =
   failCreate = false;
   assert.equal((await call('PUT', '/allergens', dairy)).status, 200);
   assert.equal(list[0].name, 'Dairy');
+  assert.equal(locks, 2);
 });
 
 test('reset code guesses stop after 5, even with the right code', async () => {
@@ -86,4 +91,15 @@ test('scan falls back when the schema is rejected, and stays fail-safe', async (
 
 test('scan rejects a malformed allergen list', async () => {
   assert.equal((await call('POST', '/analyze', { base64Image: 'aa', userAllergens: [1] })).status, 400);
+});
+
+test('a database error is answered instead of hanging', { timeout: 3000 }, async () => {
+  const res = await realFetch(base + '/history', { headers: { Authorization: `Bearer ${jwt.sign({ userId: 'u1' }, 'test-secret')}` } });
+  assert.equal(res.status, 500);
+});
+
+test('odd input is refused, not crashed on', { timeout: 3000 }, async () => {
+  for (const path of ['/auth/login', '/auth/signup', '/auth/forgot-password', '/auth/reset-password']) {
+    assert.equal((await call('POST', path, { name: 1, email: { a: 1 }, password: ['x'] })).status, 400, path);
+  }
 });

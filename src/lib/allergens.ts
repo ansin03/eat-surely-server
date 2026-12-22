@@ -90,8 +90,17 @@ function isExactly(term: string, key: string): boolean {
   return [key, ...(ALLERGEN_SYNONYMS[key] ?? [])].some(s => s === term || singular(s) === singular(term));
 }
 
+// Contain a dairy word but are not dairy.
+const NOT_DAIRY = /\b(?:cocoa|cacao|shea|peanut|almond|cashew|nut|seed|apple) butter\b|\b(?:coconut|almond|oat|rice|soy|soya|cashew|hemp) (?:milk|cream|yogurt|yoghurt)\b|\bcream of tartar\b/gi;
+// "nuts" on its own, not "tree nuts", "pine nuts" or "nut-free".
+const PLAIN_NUTS = /(?<!\p{L})(?<!(?:tree|pine|brazil|ground|monkey|beer|hickory|macadamia|shea|tiger)[ -])nuts?(?!\p{L}|[ -]free)/iu;
+
 /** Does this text mention the allergen anywhere (allowing plurals and synonyms)? */
 function mentions(text: string, key: string): boolean {
+  if (key === 'dairy') text = text.replace(NOT_DAIRY, ' ');
+  if ((key === 'peanuts' || key === 'tree nuts') && PLAIN_NUTS.test(text)) return true;
+  if (GROUP_TERMS['seafood'].includes(key) && hasWord(text, 'seafood')) return true;
+  if (key === 'molluscs' && hasWord(text, 'shellfish')) return true;
   const root = singular(key);
   return hasWord(text, key)
     || (root.length >= 3 && hasWord(text, root))
@@ -104,8 +113,9 @@ function resolve(term: string, userAllergens: string[]): string[] {
   return exact.length > 0 ? exact : userAllergens.filter(a => mentions(t, clean(a)));
 }
 
-/** A term we recognise as a standard allergen, whoever's list it is on. */
-const isKnownAllergen = (term: string) => resolve(term, Object.keys(ALLERGEN_SYNONYMS)).length > 0;
+/** The whole term is a standard allergen. "milk and huevo" is not: we only know half of it. */
+const isKnownAllergen = (term: string) => Object.keys(ALLERGEN_SYNONYMS).some(k => isExactly(clean(term), k));
+const mentionsKnownAllergen = (text: string) => Object.keys(ALLERGEN_SYNONYMS).some(k => mentions(text, k));
 
 const unique = <T>(xs: T[]) => [...new Set(xs)];
 
@@ -130,7 +140,7 @@ function match(terms: string[], text: string, userAllergens: string[], aiSaysSaf
   if (source) names = names.filter(n => !(clean(n) in ALLERGEN_SYNONYMS) || clean(n) === source);
   if (names.length === 0) names = userAllergens.filter(a => mentions(text, clean(a)));
   const explained = names.length > 0 || source !== null
-    || (terms.length > 0 ? terms.every(isKnownAllergen) : aiSaysSafe || isKnownAllergen(text));
+    || (terms.length > 0 ? terms.every(isKnownAllergen) : aiSaysSafe || mentionsKnownAllergen(text));
   return { names, explained };
 }
 
