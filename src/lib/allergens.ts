@@ -51,7 +51,9 @@ export function finaliseResult(ai: any, userAllergens: string[]): any {
     const claimed = unique(terms.flatMap(t => resolveTerm(t, userAllergens)));
     const names = unique([...claimed, ...userAllergens.filter(a => mentions(ingredient, a))]);
     const source = singleSource(ingredient);
-    const disputed = source !== null && names.length > 0 && !names.some(n => builtInKeys(n).includes(source) || mentions(ingredient, n));
+    // Only a mix-up between built-in allergens can be spotted this way. Custom names
+    // ("Casein", "Vegan") are the AI's call.
+    const disputed = source !== null && names.length > 0 && names.every(n => builtInKeys(n).length > 0) && !names.some(n => builtInKeys(n).includes(source) || mentions(ingredient, n));
     if (names.length > 0 && !disputed) detected.push({ ...d, ingredient, explanation: text(d.explanation), matchedAllergens: names });
     else if (!disputed && explained(terms)) explainedDrop = true;
     else unexplainedDetection = true;
@@ -77,6 +79,9 @@ export function finaliseResult(ai: any, userAllergens: string[]): any {
   }
   result.detectedAllergens = detected;
   result.traceAllergens = traces;
+  // Kept with the scan: if the matched allergen is switched off later, what we
+  // could not match must still stop it from showing as safe.
+  result.hasUnmatchedFlags = unexplainedDetection || unexplainedTrace;
 
   if (ai.ingredientsVisible === false) return { ...result, safetyRating: 'unknown' };
   if (detected.length > 0) return { ...result, safetyRating: 'danger' };

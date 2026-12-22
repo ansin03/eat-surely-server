@@ -21,17 +21,17 @@ export const ALLERGEN_SYNONYMS: Record<string, string[]> = {
                  'rye', 'barley', 'barley malt', 'malt', 'malt extract', 'malt vinegar',
                  'oats', 'oat flour', 'triticum', 'hordeum', 'secale', 'avena', 'bulgur', 'couscous',
                  'seitan',
-                 'oat', 'oat bran', 'wholewheat', 'wholemeal', 'graham flour'],
+                 'oat', 'oat bran', 'wholewheat', 'wholemeal', 'graham flour', 'wheatflour'],
   'eggs':       ['egg', 'egg white', 'egg yolk', 'egg powder', 'egg solids', 'dried egg',
                  'albumin', 'albumen', 'globulin', 'lysozyme', 'mayonnaise', 'meringue',
                  'ovalbumin', 'ovomucin', 'ovomucoid', 'ovovitellin', 'silici albuminate',
                  'livetin', 'vitellin', 'e1105',
-                 'mayo', 'aioli'],
+                 'mayo', 'aioli', 'eggwhite', 'eggyolk'],
   'soy':        ['soya', 'soybean', 'soy bean', 'soy protein', 'soy flour', 'soy milk',
                  'soy sauce', 'shoyu', 'tamari', 'miso', 'tempeh', 'tofu', 'edamame',
                  'textured vegetable protein', 'tvp', 'hydrolyzed soy protein', 'kinako',
                  'okara', 'soy lecithin', 'e322',
-                 'soymilk', 'textured soy protein'],
+                 'soymilk', 'textured soy protein', 'soyabean'],
   'tree nuts':  ['almond', 'almonds', 'cashew', 'cashews', 'walnut', 'walnuts', 'pecan', 'pecans',
                  'pistachio', 'pistachios', 'brazil nut', 'brazil nuts', 'hazelnut', 'hazelnuts',
                  'macadamia', 'macadamia nut', 'pine nut', 'pine nuts', 'chestnut', 'chestnuts',
@@ -64,11 +64,13 @@ export const ALLERGEN_SYNONYMS: Record<string, string[]> = {
                  'calamari', 'mollusc'],
   // Not one of the app's defaults, but a common name for people to add.
   'wheat':      ['wholewheat', 'whole wheat', 'semolina', 'durum', 'spelt', 'farro', 'bulgur', 'couscous',
-                 'seitan', 'kamut', 'einkorn', 'emmer', 'triticum', 'graham flour'],
+                 'seitan', 'kamut', 'einkorn', 'emmer', 'triticum', 'graham flour', 'wheatflour'],
 };
 
 // Other names people type for a built-in allergen.
 const ALIASES: Record<string, string[]> = {
+  // In everyday use "shellfish" includes clams, oysters and so on.
+  'shellfish': ['shellfish', 'molluscs'],
   'milk': ['dairy'], "cow's milk": ['dairy'], 'cow milk': ['dairy'], 'cows milk': ['dairy'], 'lactose': ['dairy'], 'milk protein': ['dairy'],
   'egg': ['eggs'], 'peanut': ['peanuts'], 'tree nut': ['tree nuts'], 'nut': ['peanuts', 'tree nuts'], 'nuts': ['peanuts', 'tree nuts'],
   'soya': ['soy'], 'soybean': ['soy'], 'soybeans': ['soy'], 'celiac': ['gluten'], 'coeliac': ['gluten'], 'celiac disease': ['gluten'],
@@ -84,7 +86,7 @@ const GROUPS: Record<string, string[]> = {
 };
 
 const clean = (s: string) =>
-  s.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[\u2018\u2019]/g, "'").replace(/[-_\u2010-\u2015]/g, ' ').replace(/\s+/g, ' ').trim();
+  s.replace(/[™®©]/g, ' ').toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[\u2018\u2019]/g, "'").replace(/[-_\u2010-\u2015]/g, ' ').replace(/\s+/g, ' ').trim();
 
 function singular(s: string): string {
   if (/[^aeiou]ies$/.test(s)) return s.slice(0, -3) + 'y';
@@ -92,46 +94,80 @@ function singular(s: string): string {
   return /[^s]s$/.test(s) ? s.slice(0, -1) : s;
 }
 
-function hasWord(text: string, term: string): boolean {
+// Chinese, Japanese, Korean, Thai and similar scripts don't put spaces between words.
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+function wordPattern(term: string): RegExp {
   const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (UNSPACED.test(term)) return new RegExp(esc(term), 'u');
+  // "E220", "E-220", "E 220" and "INS 220" are the same additive.
+  const additive = /^e(\d{3,4})$/.exec(term);
+  if (additive) return new RegExp(`(?<!\\p{L})(?:e|ins) ?${additive[1]}(?!\\d)`, 'u');
   const base = singular(term);
   const plural = base.endsWith('y') ? `${esc(base.slice(0, -1))}(?:y|ies|ys)` : `${esc(base)}(?:e?s)?`;
-  return new RegExp(`(?<![\\p{L}\\d])(?:${esc(term)}|${plural})(?![\\p{L}\\d])`, 'u').test(text);
+  // Only a letter of the same alphabet continues a word: "milk1", "milk10%" and "含milk" all count.
+  const letter = /\p{Script=Latin}/u.test(term) ? '\\p{Script=Latin}' : '\\p{L}';
+  const end = /\d$/.test(term) ? '(?!\\d)' : '';
+  return new RegExp(`(?<!${letter})(?:${esc(term)}|${plural})${end}(?!${letter})`, 'u');
+}
+
+// Building patterns is slow and the History screen checks many scans, so keep them.
+const patterns = new Map<string, RegExp>();
+function hasWord(text: string, term: string): boolean {
+  let p = patterns.get(term);
+  if (!p) { p = wordPattern(term); patterns.set(term, p); }
+  return p.test(text);
 }
 
 /** Built-in allergens this name stands for. Empty for a truly custom name such as "Palm Oil". */
 export function builtInKeys(name: string): string[] {
-  const n = clean(name);
-  if (ALIASES[n]) return ALIASES[n];
-  return ALLERGEN_SYNONYMS[n] ? [n] : [];
+  // "Dairy Products", "Milk Allergy" and "Milk/Dairy" are all just dairy.
+  const parts = clean(name).split(/\s*(?:\/|&|\band\b)\s*/)
+    .map(p => p.replace(/ (?:allerg(?:y|ies|ens?)|products?|intolerance|sensitivity|proteins?)$/, '').trim()).filter(Boolean);
+  const keys = parts.map(p => ALIASES[p] ?? (ALLERGEN_SYNONYMS[p] ? [p] : []));
+  return keys.length > 0 && keys.every(k => k.length > 0) ? [...new Set(keys.flat())] : [];
 }
 
-// "gluten-free", "dairy free": the word is there to say the allergen is not.
-const FREE = /\b(?:gluten|wheat|dairy|milk|lactose|casein|eggs?|(?:tree )?nuts?|peanuts?|soya?|sesame|fish|shellfish|sulphites?|sulfites?) free\b/g;
-const PLANT = 'coconut|almond|oat|rice|soya?|cashew|hemp|hazelnut|pea|macadamia|pistachio|walnut';
+const NAMED = '(?:gluten|wheat|dairy|milk|lactose|casein|eggs?|(?:tree )?nuts?|peanuts?|soya?|sesame|fish|shellfish|sulphites?|sulfites?)';
+// "gluten-free": the word is there to say the allergen is not. Not "egg free range" or "milk free from hormones".
+const FREE = new RegExp(`\\b${NAMED} free\\b(?! (?:range|from|of)\\b)`, 'g');
+// "contains no peanuts", "free from milk, eggs and soy". A plain comma list could run into the ingredients, so it must end in and/or.
+const NEGATED = new RegExp(`\\b(?:contains? no|do(?:es)? not contain(?: any)?|without(?: any)?|free (?:from|of)) ${NAMED}(?:(?:, ${NAMED})*,? (?:and|or) ${NAMED})?\\b(?! ?(?:-|free))`, 'gi');
+
+// These exceptions can hide a real allergen, so they only cover the plain ingredient:
+// "almond milk" but not "almond milk chocolate", "almond butter" but not "almond butter cookies".
+const ALONE = '(?= *(?:$|[^\\p{L} ]|(?:powder|extract|and|or)\\b))';
+const VEGAN = '(?:vegan|plant based|dairy free|non dairy)';
 const NOT_DAIRY = [
-  new RegExp(`\\b(?:${PLANT}|cocoa|cacao|shea|peanut|nut|seed|sunflower|apple) butter\\b`, 'g'),
-  // "almond milk chocolate" is almonds in milk chocolate, so it stays.
-  new RegExp(`\\b(?:${PLANT}) (?:milk(?! chocolate)|cream|yogh?urt)\\b`, 'g'),
-  /\bcream of tartar\b/g, /\bbutter (?:beans?|lettuce)\b/g,
-  /\b(?:vegan|plant based|dairy free|non dairy) (?:butter|cheese|cream|milk|yogh?urt|mozzarella|cheddar|parmesan|feta)\b/g,
+  /\b(?:cocoa|cacao|shea) butter\b/gu,
+  new RegExp(`\\b(?:coconut|almond|cashew|hazelnut|peanut|nut|seed|sunflower|apple|kokum|mango|pumpkin) butter${ALONE}`, 'gu'),
+  new RegExp(`\\b(?:coconut|almond|oat|rice|soya?|cashew|hemp|hazelnut|pea|macadamia|pistachio|walnut) milk${ALONE}`, 'gu'),
+  new RegExp(`\\b(?:coconut|oat|soya?) cream${ALONE}`, 'gu'),
+  /\bcream of tartar\b/g, /\bcream style corn\b/g, /\bbutter (?:beans?|lettuce)\b/g,
+  new RegExp(`\\b${VEGAN} (?:(?:cheddar|mozzarella|parmesan|feta|cream|style) ){0,2}(?:butter|cheese|cream|milk|yogh?urt|mozzarella|cheddar|parmesan|feta)${ALONE}`, 'gu'),
 ];
-const NOT_EGG = [/\b(?:vegan|egg free|eggless) (?:mayo(?:nnaise)?|aioli|meringue)\b/g];
-const PLAIN_NUTS = /(?<!\p{L})(?<!(?:tree|pine|brazil|ground|monkey|beer|hickory|macadamia|shea|tiger) )nuts?(?!\p{L})/u;
+const NOT_EGG = [/\b(?:vegan|egg free|eggless) (?:mayo(?:nnaise)?|aioli|meringue)\b/g, /\begg replacer\b/g];
+const NOT_SEAFOOD = /\b(?:vegan|plant based) (?:tuna|fish|salmon|shrimp|prawns?|crab|worcestershire sauce|fish sauce)\b/g;
+const CLEAN_SYNONYMS: Record<string, string[]> =
+  Object.fromEntries(Object.entries(ALLERGEN_SYNONYMS).map(([k, words]) => [k, words.map(clean)]));
+// "nuts" with no kind given. Named kinds are found by their own names.
+const PLAIN_NUTS = /(?<!\p{L})(?<!(?:tree|pine|brazil|ground|monkey|beer|hickory|macadamia|shea|tiger|cashew|pistachio|almond|walnut|pecan|hazel|hazelnut|soya?|corn|kola|cola|betel|ginkgo) )nuts?(?!\p{L})/u;
 
 function mentionsKey(prepared: string, key: string): boolean {
-  let t = prepared;
+  let t = prepared.replace(NEGATED, ' ');
   if (key === 'dairy') for (const re of NOT_DAIRY) t = t.replace(re, ' ');
   if (key === 'eggs') for (const re of NOT_EGG) t = t.replace(re, ' ');
-  if (key === 'tree nuts') t = t.replace(/\bwater chestnuts?\b/g, ' ');
+  if (key === 'tree nuts') t = t.replace(/\bwater chestnuts?\b|\b(?:kola|cola|corn|soya?) nuts?\b/g, ' ');
   if (key === 'molluscs') t = t.replace(/\boyster mushrooms?\b/g, ' ');
-  // Oats are the only gluten word that "gluten-free" can clear. Gluten-free wheat starch is still wheat.
-  if (key === 'gluten' && /\bgluten free\b/.test(t)) t = t.replace(/\boats?\b/g, ' ');
+  if (key === 'fish' || key === 'shellfish') t = t.replace(NOT_SEAFOOD, ' ');
+  if (key === 'soy' && /\b(?:sunflower|rapeseed|canola)\b/.test(t)) t = t.replace(/\be ?322\b/g, ' ');
+  // Only oats described as gluten-free themselves. Gluten-free wheat starch is still wheat.
+  if (key === 'gluten') t = t.replace(/\bgluten free (?:(?:organic|rolled|whole|wholegrain|grain|steel|cut|jumbo) )*oats?(?: (?:flour|bran|flakes))?\b/g, ' ');
   t = t.replace(FREE, ' ');
   if ((key === 'peanuts' || key === 'tree nuts') && PLAIN_NUTS.test(t)) return true;
   if (GROUPS.seafood.includes(key) && hasWord(t, 'seafood')) return true;
   if (key === 'molluscs' && hasWord(t, 'shellfish')) return true;
-  return hasWord(t, key) || (ALLERGEN_SYNONYMS[key] ?? []).some(s => hasWord(t, clean(s)));
+  return hasWord(t, key) || CLEAN_SYNONYMS[key].some(s => hasWord(t, s));
 }
 
 /** Does this label text mention something the user avoids? */
@@ -140,16 +176,16 @@ export function mentions(text: string, allergenName: string): boolean {
   if (n === '') return false;
   const keys = builtInKeys(n);
   if (keys.length > 0) return keys.some(k => mentionsKey(t, k));
-  return hasWord(t.replace(FREE, ' '), n);
+  return hasWord(t.replace(NEGATED, ' ').replace(FREE, ' '), n);
 }
 
 function isExactly(term: string, key: string): boolean {
   if (GROUPS[term]?.includes(key)) return true;
-  return [key, ...(ALLERGEN_SYNONYMS[key] ?? [])].some(s => singular(clean(s)) === singular(term));
+  return [key, ...CLEAN_SYNONYMS[key]].some(s => singular(s) === singular(term));
 }
 
 // When the AI names a neighbouring allergen, treat it as a match rather than argue.
-const NEIGHBOURS: Record<string, string[]> = { wheat: ['wheat', 'gluten'], shellfish: ['shellfish', 'molluscs'] };
+const NEIGHBOURS: Record<string, string[]> = { wheat: ['wheat', 'gluten'] };
 
 /** Which of the user's names does this allergen term from the AI refer to? */
 export function resolveTerm(term: string, userAllergens: string[]): string[] {
@@ -162,16 +198,20 @@ export function resolveTerm(term: string, userAllergens: string[]): string[] {
 /** The whole term is a built-in allergen. "milk and huevo" is not: we only know half of it. */
 export const isBuiltInTerm = (term: string) => Object.keys(ALLERGEN_SYNONYMS).some(k => isExactly(clean(term), k));
 
-const TRACE = /\bmay (?:also )?contain|\btraces?\b|\bcross (?:contact|contamination)\b|\b(?:facility|factory|equipment|production line)\b/;
+// Where a "may contain" statement starts. What comes before it is still an ingredient.
+const PLACE = '(?:facility|facilities|factory|equipment|lines?|kitchen|bakery|premises|plant)';
+const TRACE = new RegExp(`\\bmay (?:also )?contain|\\btraces? (?:of|amounts)|\\bcross[- ](?:contact|contamination)|\\b(?:made|produced|processed|packed|packaged|manufactured|prepared) (?:in|on)\\b(?=[^.;]*\\b${PLACE}\\b)|\\b(?:facility|factory) (?:that|which|also)`, 'i');
 
 export interface TextHit { text: string; names: string[]; trace: boolean }
 
 /** Find the user's allergens in label text: ingredient lines, translations and "may contain" statements. */
 export function scanText(texts: string[], userAllergens: string[]): TextHit[] {
-  return texts.flatMap(t => t.split(/[.;\n]+/)).flatMap(sentence => {
-    const trace = TRACE.test(clean(sentence));
+  return texts.flatMap(t => t.replace(NEGATED, ' ').split(/[.;\n]+/)).flatMap(sentence => {
+    const start = sentence.search(TRACE);
+    const listed = start < 0 ? sentence : sentence.slice(0, start);
     // Split a list into ingredients, but keep brackets with the ingredient they belong to.
-    const pieces = trace ? [sentence] : sentence.split(/,(?![^(\[]*[)\]])/);
-    return pieces.map(p => ({ text: p.trim(), trace, names: userAllergens.filter(a => mentions(p, a)) }));
+    const pieces = listed.split(/,(?![^(\[]*[)\]])/).map(text => ({ text, trace: false }));
+    if (start >= 0) pieces.push({ text: sentence.slice(start), trace: true });
+    return pieces.map(p => ({ ...p, text: p.text.trim(), names: userAllergens.filter(a => mentions(p.text, a)) }));
   }).filter(h => h.names.length > 0);
 }

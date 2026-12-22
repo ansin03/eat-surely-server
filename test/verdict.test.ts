@@ -46,6 +46,7 @@ const cases: [string, object, string[], string, string[]?][] = [
   ['trace only in the translation', { translation: 'Sugar. May contain traces of peanuts.' }, ['Peanuts'], 'warning', ['Peanuts']],
   ['matchedAllergens as a string', { safetyRating: 'danger', detectedAllergens: [{ ingredient: 'satay', matchedAllergens: 'Peanuts' }] }, ['Peanuts'], 'danger', ['Peanuts']],
   ['traces as plain strings', { safetyRating: 'warning', traceAllergens: ['Peanuts'] }, ['Peanuts'], 'warning', ['Peanuts']],
+  ['AI match on a custom name is trusted', found('skim milk', ['Casein']), ['Casein'], 'danger', ['Casein']],
   ['custom names and a different AI name', found('leche', ['Almonds']), ['Palm Oil'], 'unknown'],
   // No false alarms where we can be certain
   ['someone else\'s allergen', found('milk', ['milk']), ['Peanuts'], 'safe'],
@@ -92,4 +93,9 @@ test('random AI replies: anything flagged for this user never comes out safe', (
     const r = finaliseResult(ai({ ...over, originalLanguage: pick(['English', 'Spanish']), safetyRating: pick(['safe', 'warning', 'danger', 'unknown']) }), user);
     assert.notEqual(r.safetyRating, 'safe', JSON.stringify(over));
   }
+});
+
+test('flags we could not match are remembered next to ones we could', () => {
+  const r = finaliseResult(ai({ safetyRating: 'danger', detectedAllergens: [{ ingredient: 'lait', matchedAllergens: ['Dairy'] }, { ingredient: "pâte d'arachide", matchedAllergens: [] }] }), ['Dairy', 'Peanuts']);
+  assert.deepEqual([r.safetyRating, r.hasUnmatchedFlags], ['danger', true]);
 });

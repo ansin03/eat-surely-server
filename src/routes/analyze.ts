@@ -156,7 +156,7 @@ Respond ONLY with valid JSON in this exact shape:
   }
 
   const validRatings = ['safe', 'warning', 'danger', 'unknown'];
-  if (typeof parsed.ingredientsVisible !== 'boolean' || !validRatings.includes(parsed.safetyRating)) {
+  if (!parsed || typeof parsed.ingredientsVisible !== 'boolean' || !validRatings.includes(parsed.safetyRating)) {
     res.status(502).json({ error: 'AI response was incomplete. Please try again.' }); return;
   }
 

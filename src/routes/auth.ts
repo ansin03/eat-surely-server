@@ -24,15 +24,10 @@ const loginLimiter = [limit(15, 5, emailAndIp, LOGIN_ERROR, true), limit(15, 100
 const FORGOT_ERROR = 'Too many reset requests. Please try again in 1 hour.';
 const forgotPasswordLimiter = [limit(60, 3, emailAndIp, FORGOT_ERROR), limit(60, 10, emailOrIp, FORGOT_ERROR)];
 
-// The reset code is only 6 digits, so guesses have to be capped per account.
-const resetPasswordLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // same as the code's lifetime
-  max: 5,
-  keyGenerator: emailOrIp,
-  message: { error: 'Too many attempts. Please try again in 15 minutes.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+// The reset code is only 6 digits, so guesses are capped: 5 from one place, and 20
+// for the account in all, so one stranger can't use up the owner's attempts.
+const RESET_ERROR = 'Too many attempts. Please try again in 15 minutes.';
+const resetPasswordLimiter = [limit(15, 5, emailAndIp, RESET_ERROR), limit(15, 20, emailOrIp, RESET_ERROR)];
 
 const router  = Router();
 const prisma  = new PrismaClient();
