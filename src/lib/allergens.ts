@@ -81,7 +81,8 @@ const singular = (s: string) => s.replace(/s$/, '');
 
 function hasWord(text: string, term: string): boolean {
   const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<!\\p{L})${esc}(?!\\p{L})`, 'iu').test(text);
+  // Also accept the plural: "soybean" has to match "soybeans".
+  return new RegExp(`(?<!\\p{L})${esc}(?:e?s)?(?!\\p{L})`, 'iu').test(text);
 }
 
 /** Does this text name the allergen exactly (allowing plurals and synonyms)? */

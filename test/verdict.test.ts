@@ -33,6 +33,7 @@ const cases: [string, object, string[], string, string[]?][] = [
   ['"nuts" only in the warning text', trace(['Peanuts'], 'May contain nuts'), ['Tree Nuts'], 'warning', ['Tree Nuts']],
   ['AI said safe despite a nut warning', { traceAllergens: [{ allergens: [], warning: 'May contain nuts' }] }, ['Tree Nuts'], 'warning', ['Tree Nuts']],
   ['half-understood term', { ...found('x', ['milk and huevo']) }, ['Eggs'], 'unknown'],
+  ['plural only in the warning text', { traceAllergens: [{ allergens: [], warning: 'May contain soybeans' }] }, ['Soy'], 'warning', ['Soy']],
   // No false alarms where we can be certain
   ['someone else\'s allergen', found('milk', ['milk']), ['Peanuts'], 'safe'],
   ['almond listed without a match', found('almond', []), ['Peanuts'], 'safe'],
