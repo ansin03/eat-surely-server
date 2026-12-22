@@ -16,20 +16,20 @@ let onboarded = '';
 let scans: any[] | null = null;
 const user = { id: 'u1', email: 'a@b.co', password: '', resetOtp: bcrypt.hashSync('123456', 4), resetOtpExpiry: new Date(Date.now() + 9e5) };
 class PrismaClient {
-  user = { findUnique: async () => user, update: async () => user, updateMany: ({ where }: any) => () => { onboarded = where.id; } };
+  user = { findUnique: async () => user, update: async () => user, updateMany: async ({ where }: any) => { onboarded = where.id; } };
   allergen = {
-    deleteMany: () => () => { list = []; },
-    createMany: ({ data }: any) => () => { if (failCreate) throw new Error('db down'); list = data; },
-    findMany: () => () => list,
+    deleteMany: async () => { list = []; },
+    createMany: async ({ data }: any) => { if (failCreate) throw new Error('db down'); list = data; },
+    findMany: async () => list,
   };
-  $executeRaw = () => () => { locks++; };
+  $executeRaw = async () => { locks++; };
   scan = {
     findMany: async () => { if (!scans) throw new Error('db down'); return scans; },
     create: async ({ data }: any) => { scans = [{ id: 's1', createdAt: new Date(), ...data }]; return scans[0]; },
   };
-  async $transaction(ops: (() => unknown)[]) {
+  async $transaction(work: (tx: any) => unknown) {
     const backup = list;
-    try { return ops.map(op => op()); } catch (e) { list = backup; throw e; }
+    try { return await work(this); } catch (e) { list = backup; throw e; }
   }
 }
 mock.module('@prisma/client', { namedExports: { PrismaClient } });
@@ -66,6 +66,7 @@ test('failed save keeps the old allergen list and reports the error', async () =
   assert.equal(list[0].name, 'Dairy');
   assert.equal(locks, 2);
   assert.equal(onboarded, 'u1');
+  onboarded = '';
   assert.equal((await call('PUT', '/allergens', { allergens: [] })).status, 200);
   assert.equal(onboarded, '');
 });
@@ -134,4 +135,13 @@ test('correct logins are never locked out', async () => {
 
 test('unreadable JSON is a 400, not a server error', async () => {
   assert.equal((await realFetch(base + '/auth/login', { method: 'POST', body: '{oops', headers: { 'Content-Type': 'application/json' } })).status, 400);
+});
+
+test('a save made from an outdated list is refused', async () => {
+  const [peanuts, kiwi] = ['Peanuts', 'Kiwi'].map(name => ({ name, enabled: true, severity: 'fatal', emoji: 'x' }));
+  list = [peanuts, kiwi];
+  assert.equal((await call('PUT', '/allergens', { allergens: [peanuts], replaces: [peanuts] })).status, 409);
+  assert.equal(list.length, 2);
+  assert.equal((await call('PUT', '/allergens', { allergens: [peanuts], replaces: [kiwi, peanuts] })).status, 200);
+  assert.equal((await call('PUT', '/allergens', { allergens: [kiwi] })).status, 200); // older app
 });
