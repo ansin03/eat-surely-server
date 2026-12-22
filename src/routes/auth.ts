@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -20,6 +21,16 @@ const forgotPasswordLimiter = rateLimit({
   max: 3,
   keyGenerator: (req) => (req.body?.email ?? '').toLowerCase().trim() || ipKeyGenerator(req.ip ?? ''),
   message: { error: 'Too many reset requests for this email. Please try again in 1 hour.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// The reset code is only 6 digits, so guesses have to be capped per account.
+const resetPasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // same as the code's lifetime
+  max: 5,
+  keyGenerator: (req) => (typeof req.body?.email === 'string' && req.body.email.toLowerCase().trim()) || ipKeyGenerator(req.ip ?? ''),
+  message: { error: 'Too many attempts. Please try again in 15 minutes.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -84,7 +95,7 @@ router.post('/forgot-password', forgotPasswordLimiter, async (req: Request, res:
   // Always respond OK to avoid user enumeration
   if (!user) { res.json({ ok: true }); return; }
 
-  const otp     = Math.floor(100000 + Math.random() * 900000).toString();
+  const otp     = randomInt(100000, 1000000).toString();
   const hashed  = await bcrypt.hash(otp, 10);
   const expiry  = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
 
@@ -105,9 +116,9 @@ router.post('/forgot-password', forgotPasswordLimiter, async (req: Request, res:
 });
 
 // POST /api/auth/reset-password — verify OTP and set new password
-router.post('/reset-password', async (req: Request, res: Response) => {
+router.post('/reset-password', resetPasswordLimiter, async (req: Request, res: Response) => {
   const { email, otp, newPassword } = req.body;
-  if (!email || !otp || !newPassword) {
+  if ([email, otp, newPassword].some(v => typeof v !== 'string' || !v)) {
     res.status(400).json({ error: 'Email, code and new password are required.' }); return;
   }
   if (newPassword.length < 6) {
