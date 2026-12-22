@@ -117,7 +117,8 @@ test('odd input is refused, not crashed on', { timeout: 3000 }, async () => {
 
 test('history remembers which allergens a scan checked', async () => {
   const get = async () => (await (await realFetch(base + '/history', { headers: { Authorization: `Bearer ${jwt.sign({ userId: 'u1' }, 'test-secret')}` } })).json())[0];
-  await call('POST', '/history', { ingredients: [], safetyRating: 'safe', checkedAllergens: ['Peanuts'], nutritionalInfo: { calories: '5' }, hasUnmatchedFlags: true });
+  await call('POST', '/history', { ingredients: [], safetyRating: 'safe', checkedAllergens: ['Peanuts'], nutritionalInfo: { calories: '5' }, hasUnmatchedFlags: true, imageIssue: 'incomplete' });
+  assert.equal((await get()).imageIssue, 'incomplete');
   assert.equal((await get()).hasUnmatchedFlags, true);
   assert.deepEqual([(await get()).checkedAllergens, (await get()).nutritionalInfo], [['Peanuts'], { calories: '5' }]);
   await call('POST', '/history', { ingredients: [], safetyRating: 'safe', nutritionalInfo: null });

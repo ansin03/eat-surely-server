@@ -6,23 +6,25 @@ import { authenticate, AuthRequest } from '../middleware/auth.js';
 const router = Router();
 const prisma = new PrismaClient();
 
-// Two facts about a scan are kept inside the nutritionalInfo JSON, so no database
-// change is needed: which allergens it looked for, and whether it had flags we
-// could not match. The app needs both to know what an old "safe" covers.
-function pack(info: any, checked: unknown, unmatched: unknown) {
+// Three facts about a scan are kept inside the nutritionalInfo JSON, so no database
+// change is needed: which allergens it looked for, whether it had flags we
+// could not match, and any photo problem. The app needs them to know what an old "safe" covers.
+function pack(info: any, checked: unknown, unmatched: unknown, imageIssue: unknown) {
   const extra = {
     ...(Array.isArray(checked) ? { _checkedAllergens: checked.filter(c => typeof c === 'string') } : {}),
     ...(unmatched === true ? { _hasUnmatchedFlags: true } : {}),
+    ...(typeof imageIssue === 'string' ? { _imageIssue: imageIssue } : {}),
   };
   return Object.keys(extra).length > 0 ? { ...(info && typeof info === 'object' ? info : {}), ...extra } : info ?? undefined;
 }
 function unpack(stored: any) {
   if (!stored || typeof stored !== 'object') return {};
-  const { _checkedAllergens, _hasUnmatchedFlags, ...info } = stored;
+  const { _checkedAllergens, _hasUnmatchedFlags, _imageIssue, ...info } = stored;
   return {
     nutritionalInfo: Object.keys(info).length > 0 ? info : undefined,
     checkedAllergens: _checkedAllergens,
     hasUnmatchedFlags: _hasUnmatchedFlags,
+    imageIssue: _imageIssue,
   };
 }
 
@@ -66,7 +68,7 @@ router.post('/', authenticate, wrap(async (req: AuthRequest, res: Response) => {
       originalLanguage: b.originalLanguage ?? 'English',
       translation:      b.translation,
       safetyRating:     b.safetyRating,
-      nutritionalInfo:  pack(b.nutritionalInfo, b.checkedAllergens, b.hasUnmatchedFlags),
+      nutritionalInfo:  pack(b.nutritionalInfo, b.checkedAllergens, b.hasUnmatchedFlags, b.imageIssue),
       imageUrl:         b.imageUrl,
     },
   });
