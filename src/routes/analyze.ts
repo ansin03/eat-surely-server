@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { wrap } from '../middleware/wrap.js';
 import { finaliseResult, responseSchema } from '../lib/allergens.js';
 
 const router = Router();
@@ -16,9 +17,9 @@ const analyzeLimiter = rateLimit({
 const COMMON_ALLERGENS = ['peanuts', 'dairy', 'gluten', 'eggs', 'soy', 'tree nuts', 'shellfish', 'fish', 'sesame'];
 
 // POST /api/analyze — open to guests and authenticated users
-router.post('/', analyzeLimiter, async (req: Request, res: Response) => {
+router.post('/', analyzeLimiter, wrap(async (req: Request, res: Response) => {
   const { base64Image, userAllergens } = req.body;
-  if (!base64Image) { res.status(400).json({ error: 'base64Image is required.' }); return; }
+  if (typeof base64Image !== 'string' || !base64Image) { res.status(400).json({ error: 'base64Image is required.' }); return; }
 
   const requested: unknown[] = Array.isArray(userAllergens) ? userAllergens : [];
   if (requested.length > 100 || requested.some(a => typeof a !== 'string' || a.length > 100)) {
@@ -157,6 +158,6 @@ Respond ONLY with valid JSON in this exact shape:
   }
 
   res.json({ ...finaliseResult(parsed, allergenNames), timestamp: Date.now() });
-});
+}));
 
 export default router;

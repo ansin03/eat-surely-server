@@ -32,6 +32,7 @@ jobs:
           username: ubuntu
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           script: |
+            set -e
             cd eat-surely-server
             git fetch origin
             git checkout ${{ steps.branch.outputs.name }}
