@@ -34,14 +34,26 @@ const cases: [string, object, string[], string, string[]?][] = [
   ['AI said safe despite a nut warning', { traceAllergens: [{ allergens: [], warning: 'May contain nuts' }] }, ['Tree Nuts'], 'warning', ['Tree Nuts']],
   ['half-understood term', { ...found('x', ['milk and huevo']) }, ['Eggs'], 'unknown'],
   ['plural only in the warning text', { traceAllergens: [{ allergens: [], warning: 'May contain soybeans' }] }, ['Soy'], 'warning', ['Soy']],
+  // From the tester's report
+  ['danger, ingredient named, no match given', found('roasted almonds', []), ['Nuts'], 'danger', ['Nuts']],
+  ['danger with no match we can find', found('margarine (milk)', []), ['Palm Oil'], 'unknown'],
+  ['almond, danger, but user avoids peanuts', found('almond', []), ['Peanuts'], 'unknown'],
+  ['soya blamed on gluten is not dismissed', found('soya', ['Gluten']), ['Gluten'], 'unknown'],
+  ['whey blamed on egg is not dismissed', found('whey (milk)', ['Eggs']), ['Eggs'], 'unknown'],
+  ['whey blamed on egg, user avoids both', found('whey (milk)', ['Eggs']), ['Eggs', 'Dairy'], 'danger', ['Eggs', 'Dairy']],
+  ['list cut off, AI says safe', { imageIssue: 'incomplete' }, ['Peanuts'], 'unknown'],
+  ['allergen only in the translation', { translation: 'Sugar, peanuts, milk' }, ['Peanuts'], 'danger', ['Peanuts']],
+  ['trace only in the translation', { translation: 'Sugar. May contain traces of peanuts.' }, ['Peanuts'], 'warning', ['Peanuts']],
+  ['matchedAllergens as a string', { safetyRating: 'danger', detectedAllergens: [{ ingredient: 'satay', matchedAllergens: 'Peanuts' }] }, ['Peanuts'], 'danger', ['Peanuts']],
+  ['traces as plain strings', { safetyRating: 'warning', traceAllergens: ['Peanuts'] }, ['Peanuts'], 'warning', ['Peanuts']],
+  ['custom names and a different AI name', found('leche', ['Almonds']), ['Palm Oil'], 'unknown'],
   // No false alarms where we can be certain
   ['someone else\'s allergen', found('milk', ['milk']), ['Peanuts'], 'safe'],
-  ['almond listed without a match', found('almond', []), ['Peanuts'], 'safe'],
+  ['ingredient listed without a match, AI says safe', { ...found('almond', []), safetyRating: 'safe' }, ['Peanuts'], 'safe'],
   ['unknown ingredient listed without a match', found('kamaboko', []), ['Fish'], 'unknown'],
   ['tree nut warning does not hit peanuts', trace(['tree nuts'], 'May contain tree nuts'), ['Peanuts'], 'safe'],
   ['nut-free facility', { traceAllergens: [{ allergens: [], warning: 'Made in a nut-free facility' }] }, ['Tree Nuts'], 'safe'],
-  ['whey is not egg', found('whey (milk)', ['Eggs']), ['Eggs'], 'safe'],
-  ['whey is relabelled as dairy', found('whey (milk)', ['Eggs']), ['Eggs', 'Dairy'], 'danger', ['Dairy']],
+
   ['peanut warning does not hit tree nuts', trace(['peanuts'], 'May contain peanuts'), ['Tree Nuts'], 'safe'],
 ];
 
@@ -59,6 +71,14 @@ test('malformed entries do not crash', () => {
   const r = finaliseResult(ai({ detectedAllergens: [null, { matchedAllergens: 'x' }], traceAllergens: 'x', safetyRating: 'danger' }), ['Peanuts']);
   assert.equal(r.safetyRating, 'unknown');
 });
+
+for (const [mine, theirs] of [['Milk', 'Dairy'], ['Nuts', 'Peanuts'], ['Nuts', 'Almonds'], ['Wheat', 'Gluten'], ['Lactose', 'Dairy'], ['Crustaceans', 'Shellfish'],
+  ['Sulfites', 'Sulphites'], ['Soya', 'Soy'], ['Seafood', 'Fish'], ['Lupine', 'Lupin'], ['Mollusks', 'Molluscs'], ['Sesame Seeds', 'Sesame'], ["Cow's Milk", 'Milk'], ['Shellfish', 'Molluscs']]) {
+  test(`user "${mine}", AI says "${theirs}"`, () => {
+    assert.deepEqual(finaliseResult(ai(found('x', [theirs])), [mine]).detectedAllergens[0]?.matchedAllergens, [mine]);
+    assert.equal(finaliseResult(ai(trace([theirs])), [mine]).safetyRating, 'warning');
+  });
+}
 
 test('random AI replies: anything flagged for this user never comes out safe', () => {
   const pick = <T>(xs: T[]) => xs[Math.floor(Math.random() * xs.length)];

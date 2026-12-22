@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { wrap } from '../middleware/wrap.js';
+import { optionalUserId } from '../middleware/auth.js';
 import { finaliseResult, responseSchema } from '../lib/allergens.js';
 
 const router = Router();
@@ -8,7 +9,8 @@ const router = Router();
 const analyzeLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
   max: 10,
-  keyGenerator: (req) => ipKeyGenerator(req.ip ?? ''),
+  // Signed-in users get their own allowance; guests are counted by address.
+  keyGenerator: (req) => { const id = optionalUserId(req); return id ? `user:${id}` : ipKeyGenerator(req.ip ?? ''); },
   message: { error: 'Too many scan requests. Please wait a moment and try again.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -46,6 +48,7 @@ FIRST — assess image quality and completeness:
    - "Dairy" matches "casein", "whey", "lactose", "milk solids", "butter", "cream".
    - Flag it even if it is not a traditional medical allergen — the user has chosen to avoid it.
 4. If the label is not in English, translate the full ingredient list to English.
+   List ONLY ingredients that match one of the items above, always with the matching item. Do not list ingredients that match nothing.
 5. For each matched item present as a direct ingredient, specify the exact ingredient text from the label and explain why it matches.
 6. For cross-contamination / "may contain" / trace warnings on the label, list each as a traceAllergen with which allergens from [${allergenList}] are at risk and the exact warning text from the label.
    In both lists, use ONLY these exact names, in English, whatever language the label is in: ${JSON.stringify(allergenNames)}.

@@ -11,23 +11,18 @@ import { authenticate, AuthRequest } from '../middleware/auth.js';
 const emailOrIp = (req: Request) =>
   (typeof req.body?.email === 'string' && req.body.email.toLowerCase().trim()) || ipKeyGenerator(req.ip ?? '');
 
-const loginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 5,
-  keyGenerator: emailOrIp,
-  message: { error: 'Too many login attempts for this account. Please try again in 15 minutes.' },
-  standardHeaders: true,
-  legacyHeaders: false,
+const emailAndIp = (req: Request) => `${emailOrIp(req)}|${ipKeyGenerator(req.ip ?? '')}`;
+const limit = (minutes: number, max: number, keyGenerator: (req: Request) => string, error: string, onlyFailures = false) => rateLimit({
+  windowMs: minutes * 60 * 1000, max, keyGenerator, message: { error },
+  skipSuccessfulRequests: onlyFailures, standardHeaders: true, legacyHeaders: false,
 });
 
-const forgotPasswordLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  max: 3,
-  keyGenerator: emailOrIp,
-  message: { error: 'Too many reset requests for this email. Please try again in 1 hour.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+// The tight limit is per account AND address, so a stranger can't lock someone
+// out by guessing. The loose one stops guessing spread over many addresses.
+const LOGIN_ERROR = 'Too many login attempts. Please try again in 15 minutes.';
+const loginLimiter = [limit(15, 5, emailAndIp, LOGIN_ERROR, true), limit(15, 100, emailOrIp, LOGIN_ERROR, true)];
+const FORGOT_ERROR = 'Too many reset requests. Please try again in 1 hour.';
+const forgotPasswordLimiter = [limit(60, 3, emailAndIp, FORGOT_ERROR), limit(60, 10, emailOrIp, FORGOT_ERROR)];
 
 // The reset code is only 6 digits, so guesses have to be capped per account.
 const resetPasswordLimiter = rateLimit({
