@@ -22,7 +22,7 @@ router.put('/', authenticate, async (req: AuthRequest, res: Response, next: Next
 
   for (let i = 0; i < allergens.length; i++) {
     const a = allergens[i];
-    if (typeof a?.name !== 'string' || a.name.trim().length === 0 || a.name.length > 100) {
+    if (typeof a?.name !== 'string' || a.name.trim().length === 0 || a.name.length > 100 || /[\u0000-\u001f]/.test(a.name)) {
       res.status(400).json({ error: `allergens[${i}].name must be a non-empty string (max 100 chars).` }); return;
     }
     if (typeof a.enabled !== 'boolean') {

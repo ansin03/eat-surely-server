@@ -6,14 +6,24 @@ import { authenticate, AuthRequest } from '../middleware/auth.js';
 const router = Router();
 const prisma = new PrismaClient();
 
-// Which allergens a scan looked for is kept inside the nutritionalInfo JSON, so
-// no database change is needed. The app needs it to know what an old "safe" covers.
-const pack = (info: any, checked: unknown) =>
-  Array.isArray(checked) ? { ...(info && typeof info === 'object' ? info : {}), _checkedAllergens: checked.filter(c => typeof c === 'string') } : info ?? undefined;
+// Two facts about a scan are kept inside the nutritionalInfo JSON, so no database
+// change is needed: which allergens it looked for, and whether it had flags we
+// could not match. The app needs both to know what an old "safe" covers.
+function pack(info: any, checked: unknown, unmatched: unknown) {
+  const extra = {
+    ...(Array.isArray(checked) ? { _checkedAllergens: checked.filter(c => typeof c === 'string') } : {}),
+    ...(unmatched === true ? { _hasUnmatchedFlags: true } : {}),
+  };
+  return Object.keys(extra).length > 0 ? { ...(info && typeof info === 'object' ? info : {}), ...extra } : info ?? undefined;
+}
 function unpack(stored: any) {
-  if (!stored || typeof stored !== 'object') return { nutritionalInfo: undefined, checkedAllergens: undefined };
-  const { _checkedAllergens, ...info } = stored;
-  return { nutritionalInfo: Object.keys(info).length > 0 ? info : undefined, checkedAllergens: _checkedAllergens };
+  if (!stored || typeof stored !== 'object') return {};
+  const { _checkedAllergens, _hasUnmatchedFlags, ...info } = stored;
+  return {
+    nutritionalInfo: Object.keys(info).length > 0 ? info : undefined,
+    checkedAllergens: _checkedAllergens,
+    hasUnmatchedFlags: _hasUnmatchedFlags,
+  };
 }
 
 // GET /api/history
@@ -43,7 +53,8 @@ router.get('/', authenticate, wrap(async (req: AuthRequest, res: Response) => {
 
 // POST /api/history
 router.post('/', authenticate, wrap(async (req: AuthRequest, res: Response) => {
-  const b = req.body;
+  const b = req.body ?? {};
+  if (typeof b.safetyRating !== 'string') { res.status(400).json({ error: 'safetyRating is required.' }); return; }
   const scan = await prisma.scan.create({
     data: {
       userId:           req.userId!,
@@ -55,7 +66,7 @@ router.post('/', authenticate, wrap(async (req: AuthRequest, res: Response) => {
       originalLanguage: b.originalLanguage ?? 'English',
       translation:      b.translation,
       safetyRating:     b.safetyRating,
-      nutritionalInfo:  pack(b.nutritionalInfo, b.checkedAllergens),
+      nutritionalInfo:  pack(b.nutritionalInfo, b.checkedAllergens, b.hasUnmatchedFlags),
       imageUrl:         b.imageUrl,
     },
   });

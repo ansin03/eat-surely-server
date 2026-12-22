@@ -24,8 +24,9 @@ const PORT = process.env.PORT || 4000;
 // Use the visitor's own address, not the web server's, for rate limits. The default
 // trusts a web server (e.g. Nginx) on this same machine. With another proxy in
 // front, such as Cloudflare, set TRUST_PROXY to the number of proxies.
-const proxy = process.env.TRUST_PROXY ?? 'loopback';
-app.set('trust proxy', /^\d+$/.test(proxy) ? Number(proxy) : proxy);
+const proxy = process.env.TRUST_PROXY?.trim() ?? '';
+if (proxy && !/^\d+$/.test(proxy)) console.warn('[startup] TRUST_PROXY must be a number. Using the default.');
+app.set('trust proxy', /^\d+$/.test(proxy) ? Number(proxy) : 'loopback');
 app.use(cors({ origin: process.env.CLIENT_URL || 'http://localhost:3000', credentials: true }));
 app.use(express.json({ limit: '15mb' }));
 
